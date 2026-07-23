@@ -1,0 +1,17 @@
+# Go
+/bin/
+*.exe
+*.test
+*.out
+# Build / runtime
+/dist/
+/tmp/
+.env
+*.env
+# Editor
+.DS_Store
+.idea/
+.vscode/
+
+# built binary (module name collides with root)
+/agentic-nexus
