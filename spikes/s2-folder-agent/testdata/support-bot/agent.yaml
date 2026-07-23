@@ -1,0 +1,7 @@
+name: support-bot
+does: Answers customer support questions about the Nexus product politely and concisely.
+model:
+  provider: openai
+  name: gpt-fake-4
+budget:
+  maxTurns: 3
