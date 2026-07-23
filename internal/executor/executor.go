@@ -1,0 +1,159 @@
+// Package executor runs one agent turn end-to-end at the platform's Run
+// boundary (design D3): per-run evidence-bound grounding tools, the toolnexus
+// turn, the deterministic verifier gate, and persistence (run row + score
+// row). This is where "every agent wants a verifier" becomes mechanism.
+//
+// The agent is recompiled per run so each run gets its OWN evidence buffer
+// (concurrent runs never share evidence). The expensive part — the docs
+// index — is built once at discovery and reused; recompile is file reads
+// only, no model cost.
+package executor
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"path/filepath"
+	"time"
+
+	"github.com/muthuishere/agentic-nexus/internal/discovery"
+	"github.com/muthuishere/agentic-nexus/internal/grounding"
+	"github.com/muthuishere/agentic-nexus/internal/manifest"
+	"github.com/muthuishere/agentic-nexus/internal/runtime"
+	"github.com/muthuishere/agentic-nexus/internal/store"
+)
+
+// Event is one streamed progress notification.
+type Event struct {
+	Type string // "status" | "chunk"
+	Data string
+}
+
+// Sink receives run events; nil sinks are ignored.
+type Sink func(Event)
+
+// Executor executes runs against discovered agents.
+type Executor struct {
+	Store *store.Store
+	// LLM wiring (provider endpoint); Transport injectable for tests.
+	RunConfig runtime.RunConfig
+	// ExtraTools builds additional per-agent platform tools (cron tool).
+	ExtraTools discovery.ToolBuilder
+}
+
+// RunOutcome is the completed run's record.
+type RunOutcome struct {
+	RunID   string              `json:"run_id"`
+	Agent   string              `json:"agent"`
+	Status  string              `json:"status"`
+	Answer  string              `json:"answer"`
+	Verdict string              `json:"verdict"`
+	Tokens  int                 `json:"tokens"`
+	Turns   int                 `json:"turns"`
+	Sources []grounding.Passage `json:"sources,omitempty"`
+}
+
+// NewRunID mints a unique run id.
+func NewRunID() string {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return fmt.Sprintf("run-%d", time.Now().UnixNano())
+	}
+	return "run-" + hex.EncodeToString(b)
+}
+
+// Execute runs prompt against entry: writes the running row, executes the
+// turn with run-scoped grounding tools, applies the verifier gate, persists
+// the terminal row + score, and returns the outcome. sink (optional)
+// receives status/chunk events for streaming.
+func (x *Executor) Execute(ctx context.Context, entry *discovery.Entry, runID, prompt string, sink Sink) (RunOutcome, error) {
+	emit := func(t, d string) {
+		if sink != nil {
+			sink(Event{Type: t, Data: d})
+		}
+	}
+	m := entry.Manifest
+	started := time.Now().UTC()
+	if x.Store != nil {
+		if err := x.Store.CreateRun(store.Run{
+			ID: runID, Agent: m.Name, Prompt: prompt,
+			Status: store.RunRunning, StartedAt: started,
+		}); err != nil {
+			return RunOutcome{}, fmt.Errorf("record run: %w", err)
+		}
+	}
+	emit("status", "running")
+
+	ev := grounding.NewEvidence()
+	compiled, err := x.compileForRun(ctx, entry, ev)
+	if err != nil {
+		return x.finish(RunOutcome{RunID: runID, Agent: m.Name, Status: store.RunFailed, Answer: err.Error()}, started, emit)
+	}
+	defer compiled.Close()
+
+	res, err := compiled.Run(x.RunConfig, prompt)
+	if err != nil {
+		return x.finish(RunOutcome{RunID: runID, Agent: m.Name, Status: store.RunFailed, Answer: err.Error()}, started, emit)
+	}
+
+	outcome := RunOutcome{RunID: runID, Agent: m.Name, Tokens: res.Tokens, Turns: res.Turns}
+	if res.IsError || res.Status != "done" {
+		outcome.Status = store.RunFailed
+		outcome.Answer = res.Text
+		return x.finish(outcome, started, emit)
+	}
+
+	gate := grounding.Gate(m.Grounding.Verify, res.Text, ev.Texts())
+	outcome.Status = store.RunSucceeded
+	outcome.Answer = gate.Answer
+	outcome.Verdict = gate.Verdict
+	outcome.Sources = ev.Passages()
+
+	if x.Store != nil && m.Grounding.Verify != manifest.VerifyOff {
+		if err := x.Store.SaveScore(store.Score{
+			RunID: runID, Agent: m.Name, Scorer: grounding.ScorerName,
+			Value: gate.Value, Verdict: gate.Verdict, Reason: gate.Reason,
+			CreatedAt: time.Now().UTC(),
+		}); err != nil {
+			return RunOutcome{}, fmt.Errorf("record score: %w", err)
+		}
+	}
+	emit("chunk", gate.Answer)
+	return x.finish(outcome, started, emit)
+}
+
+// finish persists the terminal row and emits the final status.
+func (x *Executor) finish(o RunOutcome, started time.Time, emit func(t, d string)) (RunOutcome, error) {
+	if x.Store != nil {
+		if err := x.Store.FinishRun(o.RunID, o.Status, o.Answer, o.Tokens, o.Turns, o.Verdict, time.Now().UTC()); err != nil {
+			return o, fmt.Errorf("finish run: %w", err)
+		}
+	}
+	emit("status", o.Status)
+	return o, nil
+}
+
+// compileForRun rebuilds the agent with run-scoped evidence-bound tools.
+func (x *Executor) compileForRun(ctx context.Context, entry *discovery.Entry, ev *grounding.Evidence) (*runtime.Compiled, error) {
+	m := entry.Manifest
+	var tools []runtime.Tool
+	if m.Grounding.Docs {
+		idx := entry.DocsIndex
+		if idx == nil {
+			var err error
+			idx, err = grounding.BuildDocsIndex(filepath.Join(m.Dir, "docs"))
+			if err != nil {
+				return nil, err
+			}
+		}
+		tools = append(tools, grounding.DocsTool(idx, ev))
+	}
+	if m.Grounding.Code != "" {
+		tools = append(tools, grounding.CodeTool(m.Grounding.Code, nil))
+	}
+	if x.ExtraTools != nil {
+		tools = append(tools, x.ExtraTools(m)...)
+	}
+	return runtime.Compile(ctx, m, tools)
+}
