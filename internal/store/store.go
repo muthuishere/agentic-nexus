@@ -106,6 +106,35 @@ func (s *Store) queryRow(q string, args ...any) *sql.Row {
 	return s.db.QueryRow(s.d.rebind(q), args...)
 }
 
+// txw is a transaction with the same dialect-rebinding helpers as the Store, so
+// read-modify-write paths (budget counters, roster replacement) stay atomic
+// without duplicating placeholder handling.
+type txw struct {
+	tx *sql.Tx
+	d  Dialect
+}
+
+func (w *txw) exec(q string, args ...any) (sql.Result, error) {
+	return w.tx.Exec(w.d.rebind(q), args...)
+}
+
+func (w *txw) queryRow(q string, args ...any) *sql.Row {
+	return w.tx.QueryRow(w.d.rebind(q), args...)
+}
+
+// inTx runs fn in a transaction, committing on success and rolling back on error.
+func (s *Store) inTx(fn func(*txw) error) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	if err := fn(&txw{tx: tx, d: s.d}); err != nil {
+		tx.Rollback()
+		return err
+	}
+	return tx.Commit()
+}
+
 // insertReturningID inserts a row into a table with a generated integer id and
 // returns it. SQLite uses LastInsertId, Postgres a RETURNING clause (pgx does
 // not implement LastInsertId).
