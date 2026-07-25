@@ -65,6 +65,29 @@ func (g *GatewayAudit) WriteAudit(_ context.Context, row gateway.AuditRow) error
 	return err
 }
 
+// GatewayLedger implements gateway.LedgerWriter over the cost ledger: the
+// per-call cost projection of an audit row (design D9), which gateway.New
+// requires — a gateway that holds provider keys never runs unmetered.
+type GatewayLedger struct {
+	Store *store.Store
+}
+
+var _ gateway.LedgerWriter = (*GatewayLedger)(nil)
+
+func (g *GatewayLedger) WriteCost(_ context.Context, row gateway.LedgerRow) error {
+	// A gateway ledger row carries no provider-reported total, so the total is
+	// derived here rather than stored as zero — an aggregate on total_tokens must
+	// not silently read empty.
+	_, err := g.Store.AppendCost(store.CostEntry{
+		Tenant: row.Tenant, TokenID: tokenID(row.Token), Agent: row.Agent,
+		Model: row.Model, Node: row.Node, Status: string(row.Outcome),
+		PromptTokens: row.PromptTokens, CompletionTokens: row.CompletionTokens,
+		TotalTokens: row.PromptTokens + row.CompletionTokens, CostUSD: row.CostUSD,
+		CacheHit: row.CacheHit, At: row.At,
+	})
+	return err
+}
+
 // ---- budgets ----
 
 // GatewayBudgets implements gateway.BudgetStore over the gateway_budget_usage

@@ -356,3 +356,66 @@ func TestGatewayCacheSurvivesRestartAndRefusesBinary(t *testing.T) {
 		t.Fatal("the refused entry must not have been stored")
 	}
 }
+
+// TestGatewayLedgerWritesOneCredentialFreeRowPerCall: every call — including a
+// cache hit that cost nothing — becomes one ledger row attributed by the token's
+// DIGEST, so gateway spend and obs spend join on the same identifier.
+func TestGatewayLedgerWritesOneCredentialFreeRowPerCall(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t)
+	ledger := &GatewayLedger{Store: s}
+
+	rows := []gateway.LedgerRow{
+		{At: gwT0, Tenant: "acme", Token: callerToken, Agent: "reviewer", Node: "n1",
+			Model: "gpt-x", PromptTokens: 1000, CompletionTokens: 200, CostUSD: 0.5,
+			Outcome: gateway.OutcomeOK},
+		{At: gwT0.Add(time.Second), Tenant: "acme", Token: callerToken, Agent: "digest",
+			Model: "claude-x", PromptTokens: 40, CompletionTokens: 8, CacheHit: true,
+			Outcome: gateway.OutcomeCacheHit},
+		{At: gwT0.Add(2 * time.Second), Tenant: "acme", Token: callerToken, Agent: "digest",
+			Outcome: gateway.OutcomeDenied},
+	}
+	for i, row := range rows {
+		if err := ledger.WriteCost(ctx, row); err != nil {
+			t.Fatalf("WriteCost %d: %v", i, err)
+		}
+	}
+	got, err := s.ListCost(store.CostFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(rows) {
+		t.Fatalf("want %d ledger rows, got %d", len(rows), len(got))
+	}
+	// Newest first: the denial row costs nothing but still exists.
+	if got[0].Status != string(gateway.OutcomeDenied) || got[0].CostUSD != 0 {
+		t.Fatalf("denial row: %+v", got[0])
+	}
+	if !got[1].CacheHit || got[1].TotalTokens != 48 {
+		t.Fatalf("cache hit row: %+v", got[1])
+	}
+	if got[2].TotalTokens != 1200 || got[2].CostUSD != 0.5 || !got[2].At.Equal(gwT0) {
+		t.Fatalf("served row: %+v", got[2])
+	}
+	for _, r := range got {
+		if r.TokenID != tokenID(callerToken) {
+			t.Fatalf("token_id = %q, want the digest", r.TokenID)
+		}
+		if strings.Contains(fmt.Sprintf("%+v", r), callerToken) {
+			t.Fatalf("the caller's token VALUE reached the ledger row: %+v", r)
+		}
+	}
+	// The audit trail and the ledger attribute the same call to the same key.
+	if err := (&GatewayAudit{Store: s}).WriteAudit(ctx, gateway.AuditRow{At: gwT0,
+		Tenant: "acme", Token: callerToken, Outcome: gateway.OutcomeOK}); err != nil {
+		t.Fatal(err)
+	}
+	auditRows, err := s.ListGatewayAudit(store.GatewayAuditFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if auditRows[0].TokenID != got[0].TokenID {
+		t.Fatalf("audit and ledger must join on the same token identifier: %q vs %q",
+			auditRows[0].TokenID, got[0].TokenID)
+	}
+}
