@@ -27,7 +27,7 @@ ALTER TABLE llm_cache ADD COLUMN total_tokens INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE cost_ledger ADD COLUMN entry_id TEXT;
 ALTER TABLE cost_ledger ADD COLUMN turn INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE cost_ledger ADD COLUMN status TEXT NOT NULL DEFAULT '';
-ALTER TABLE cost_ledger ADD COLUMN latency_ms INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE cost_ledger ADD COLUMN latency_ms BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE cost_ledger ADD COLUMN total_tokens INTEGER NOT NULL DEFAULT 0;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_cost_entry_id ON cost_ledger(entry_id);
 
@@ -44,8 +44,8 @@ CREATE TABLE IF NOT EXISTS gateway_budget_usage (
 	tenant       TEXT NOT NULL DEFAULT '',
 	subject      TEXT NOT NULL,
 	window_start TEXT NOT NULL,
-	requests     INTEGER NOT NULL DEFAULT 0,
-	tokens       INTEGER NOT NULL DEFAULT 0,
+	requests     BIGINT NOT NULL DEFAULT 0,
+	tokens       BIGINT NOT NULL DEFAULT 0,
 	cost_usd     {{real}} NOT NULL DEFAULT 0,
 	updated_at   TEXT NOT NULL,
 	PRIMARY KEY (kind, tenant, subject, window_start)

@@ -38,7 +38,7 @@ CREATE INDEX IF NOT EXISTS idx_nodes_token_hash ON nodes(token_hash);
 -- The roster: replaced wholesale on every enrolment, so removing a folder on the
 -- node removes the agent from the fleet view.
 CREATE TABLE IF NOT EXISTS node_agents (
-	node_id       INTEGER NOT NULL,
+	node_id       BIGINT NOT NULL,
 	name          TEXT NOT NULL,
 	kind          TEXT NOT NULL DEFAULT '',
 	url           TEXT NOT NULL DEFAULT '',
@@ -56,7 +56,7 @@ CREATE TABLE IF NOT EXISTS node_agents (
 CREATE TABLE IF NOT EXISTS node_runs (
 	id          {{serial}},
 	receipt_id  TEXT,
-	node_id     INTEGER NOT NULL DEFAULT 0,
+	node_id     BIGINT NOT NULL DEFAULT 0,
 	tenant      TEXT NOT NULL DEFAULT '',
 	agent       TEXT NOT NULL,
 	workflow    TEXT NOT NULL DEFAULT '',
