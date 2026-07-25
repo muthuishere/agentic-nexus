@@ -128,6 +128,7 @@ func TestServeEmitsHeartbeatsWhileIdle(t *testing.T) {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest("GET", "/stream", nil)
 	ctx, cancel := context.WithCancel(req.Context())
+	defer cancel()
 	req = req.WithContext(ctx)
 
 	done := make(chan struct{})
@@ -144,7 +145,6 @@ func TestServeEmitsHeartbeatsWhileIdle(t *testing.T) {
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
-		cancel()
 		t.Fatal("Serve did not return after done")
 	}
 
