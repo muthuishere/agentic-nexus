@@ -397,3 +397,52 @@ func TestStartWorkflowRunSurvivesClientDisconnect(t *testing.T) {
 		return err == nil && ok && row.Status == string(workflow.RunDone)
 	})
 }
+
+// TestResumeRefusesAnEventTheRunIsNotWaitingFor is a contract defect the
+// dashboard work found: `waiting_for` is the STEP id while /resume matches the
+// wait node's EVENT name, so a client echoing waiting_for back got a cheerful
+// 202 while nothing was delivered and the run silently re-suspended — no error
+// anywhere. The API now states both names, and refuses a mismatch.
+func TestResumeRefusesAnEventTheRunIsNotWaitingFor(t *testing.T) {
+	s := newWorkflowServer(t)
+
+	w := do(t, s, "POST", "/api/workflows/hitl/runs", `{}`, "t-admin")
+	if w.Code != http.StatusOK {
+		t.Fatalf("start: %d %s", w.Code, w.Body.String())
+	}
+	runID := w.Header().Get("X-Run-ID")
+
+	// Both names are published: the step it is parked at, and the event to send.
+	got := decode(t, do(t, s, "GET", "/api/workflow-runs/"+runID, "", "t-admin"))
+	if got["waiting_for"] != "gate" {
+		t.Fatalf("waiting_for = %v, want the step id", got["waiting_for"])
+	}
+	if got["waiting_event"] != "approval" {
+		t.Fatalf("waiting_event = %v, want the event name", got["waiting_event"])
+	}
+
+	// Resuming with the STEP id is refused, and the error names both.
+	w = do(t, s, "POST", "/api/workflow-runs/"+runID+"/resume", `{"event":"gate"}`, "t-admin")
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("resuming with the step id: want 400, got %d %s", w.Code, w.Body.String())
+	}
+	for _, want := range []string{"gate", "approval"} {
+		if !strings.Contains(w.Body.String(), want) {
+			t.Fatalf("error should name the step and the expected event: %q", w.Body.String())
+		}
+	}
+	// And the run is still suspended — a refusal changes nothing.
+	got = decode(t, do(t, s, "GET", "/api/workflow-runs/"+runID, "", "t-admin"))
+	if got["suspended"] != true {
+		t.Fatalf("a refused resume must leave the run suspended: %v", got)
+	}
+
+	// The right event is accepted and the run completes.
+	if w := do(t, s, "POST", "/api/workflow-runs/"+runID+"/resume", `{"event":"approval"}`, "t-admin"); w.Code != http.StatusAccepted {
+		t.Fatalf("resuming with the event name: want 202, got %d %s", w.Code, w.Body.String())
+	}
+	waitFor(t, "the resumed run to finish", func() bool {
+		row, ok, err := s.Store.GetWorkflowRun(runID)
+		return err == nil && ok && row.Status == string(workflow.RunDone)
+	})
+}

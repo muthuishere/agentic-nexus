@@ -139,8 +139,10 @@ func (s *Server) driveWorkflow(ctx context.Context, g *workflow.Graph, runID str
 	case errors.Is(err, workflow.ErrSuspended):
 		outcome["status"] = string(workflow.RunSuspended)
 		if waiting := s.waitingStep(runID); waiting != "" {
+			event := waitEventFor(g, waiting)
 			outcome["waiting_for"] = waiting
-			run.Publish(stream.EventStatus, "suspended: waiting for event "+waiting)
+			outcome["waiting_event"] = event
+			run.Publish(stream.EventStatus, "suspended at step "+waiting+": waiting for event "+event)
 		} else {
 			run.Publish(stream.EventStatus, "suspended")
 		}
@@ -157,6 +159,23 @@ func (s *Server) driveWorkflow(ctx context.Context, g *workflow.Graph, runID str
 		raw = []byte(fmt.Sprintf(`{"run_id":%q,"status":%q}`, runID, outcome["status"]))
 	}
 	run.Publish(stream.EventDone, string(raw))
+}
+
+// waitEventFor reports the EVENT name a wait step listens for. The step id and
+// the event name are different things ("gate" waits for "approval"), and a
+// client that resumes with the step id instead of the event name used to get a
+// cheerful 202 while the run silently re-suspended. Reporting both, and
+// rejecting a mismatch, is the fix.
+func waitEventFor(g *workflow.Graph, stepID string) string {
+	if g == nil || stepID == "" {
+		return ""
+	}
+	for _, n := range g.Flow {
+		if n.ID == stepID && n.Wait != "" {
+			return n.Wait
+		}
+	}
+	return ""
 }
 
 // waitingStep reports which step a run is parked on ("" when it is not parked).
@@ -226,6 +245,11 @@ func (s *Server) getWorkflowRun(w http.ResponseWriter, r *http.Request) {
 	if row.Status == string(workflow.RunSuspended) {
 		body["suspended"] = true
 		body["waiting_for"] = row.WaitingStep
+		// The event name is what /resume matches on; a client must not have to
+		// guess it from the step id.
+		if g, ok := s.Workflows.Get(row.Workflow); ok {
+			body["waiting_event"] = waitEventFor(g, row.WaitingStep)
+		}
 	}
 	writeJSON(w, http.StatusOK, body)
 }
@@ -276,8 +300,10 @@ func (s *Server) resumeWorkflowRun(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "event is required (the wait step's event name)", http.StatusBadRequest)
 		return
 	}
-	runID, status := s.resume(r, req.Event, req.Payload, r.PathValue("id"))
+	runID, status, reason := s.resume(r, req.Event, req.Payload, r.PathValue("id"))
 	switch status {
+	case http.StatusBadRequest:
+		http.Error(w, reason, http.StatusBadRequest)
 	case http.StatusAccepted:
 		writeJSON(w, http.StatusAccepted, map[string]any{
 			"run_id": runID,
@@ -293,19 +319,26 @@ func (s *Server) resumeWorkflowRun(w http.ResponseWriter, r *http.Request) {
 
 // resume is the shared rail behind the resume route and webhook resume routes.
 // It returns the run id and the HTTP status the caller should answer with.
-func (s *Server) resume(r *http.Request, event string, payload map[string]any, runID string) (string, int) {
+func (s *Server) resume(r *http.Request, event string, payload map[string]any, runID string) (string, int, string) {
 	row, ok := s.visibleRun(r, runID)
 	if !ok {
-		return runID, http.StatusNotFound
+		return runID, http.StatusNotFound, ""
 	}
 	if row.Status != string(workflow.RunSuspended) {
-		return runID, http.StatusConflict
+		return runID, http.StatusConflict, ""
 	}
 	g, ok := s.Workflows.Get(row.Workflow)
 	if !ok {
 		// The run is durable but its definition is no longer loaded; there is
 		// nothing to continue, and the run id must not become an oracle.
-		return runID, http.StatusNotFound
+		return runID, http.StatusNotFound, ""
+	}
+	// Refuse an event the parked step does not listen for. Accepting it would
+	// return 202, deliver nothing, and leave the run suspended with no error
+	// anywhere — the worst failure mode available.
+	if want := waitEventFor(g, row.WaitingStep); want != "" && event != want {
+		return runID, http.StatusBadRequest, fmt.Sprintf(
+			"run %s is parked at step %q waiting for event %q, not %q", runID, row.WaitingStep, want, event)
 	}
 	if payload == nil {
 		payload = map[string]any{}
@@ -318,7 +351,7 @@ func (s *Server) resume(r *http.Request, event string, payload map[string]any, r
 	go s.driveWorkflow(ctx, g, runID, run, func() (map[string]map[string]any, error) {
 		return s.Engine.ResumeEvent(ctx, g, runID, event, payload)
 	})
-	return runID, http.StatusAccepted
+	return runID, http.StatusAccepted, ""
 }
 
 // callerTenant is the authenticated tenant ("" in dev mode, where there is no

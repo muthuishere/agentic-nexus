@@ -329,7 +329,7 @@ func (s *Server) customResume(w http.ResponseWriter, r *http.Request, rt CustomR
 		http.NotFound(w, r)
 		return
 	}
-	id, status := s.resume(r, rt.decl.Event, payload, runID)
+	id, status, _ := s.resume(r, rt.decl.Event, payload, runID)
 	switch status {
 	case http.StatusAccepted:
 		writeJSON(w, http.StatusAccepted, map[string]any{
@@ -381,6 +381,9 @@ func (s *Server) customWorkflowRun(w http.ResponseWriter, r *http.Request, rt Cu
 	out := map[string]any{"run_id": runID, "workflow": g.Name, "status": row.Status}
 	if row.Status == string(workflow.RunSuspended) {
 		out["waiting_for"] = row.WaitingStep
+		if g, ok := s.Workflows.Get(row.Workflow); ok {
+			out["waiting_event"] = waitEventFor(g, row.WaitingStep)
+		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }
