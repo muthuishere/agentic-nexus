@@ -146,6 +146,107 @@ tools:
 	}
 }
 
+// ---- 7.5 folder-declared api: routes ----
+
+func TestLoadAPIRoutes(t *testing.T) {
+	cases := []struct {
+		name    string
+		yaml    string
+		wantErr string
+		check   func(t *testing.T, m *Manifest)
+	}{
+		{
+			name: "full route list",
+			yaml: `
+does: x
+api:
+  - path: /ask
+    method: post
+    agent: support
+  - path: /triage
+    workflow: triage
+    auth: webhook
+    secretEnv: NEXUS_HOOK_SECRET
+    async: true
+  - path: /status
+    method: GET
+    agent: support
+    auth: public
+    ratePerMinute: 30
+`,
+			check: func(t *testing.T, m *Manifest) {
+				if len(m.API) != 3 {
+					t.Fatalf("api: %+v", m.API)
+				}
+				if m.API[0].Method != "POST" {
+					t.Fatalf("method not normalized: %+v", m.API[0])
+				}
+				if m.API[0].Auth != APIAuthToken {
+					t.Fatalf("auth default: %+v", m.API[0])
+				}
+				if m.API[1].Auth != APIAuthWebhook || m.API[1].SecretEnv != "NEXUS_HOOK_SECRET" || !m.API[1].Async {
+					t.Fatalf("webhook route: %+v", m.API[1])
+				}
+				if m.API[1].Method != "POST" {
+					t.Fatalf("method default: %+v", m.API[1])
+				}
+				if m.API[2].Auth != APIAuthPublic || m.API[2].RatePerMinute != 30 {
+					t.Fatalf("public route: %+v", m.API[2])
+				}
+			},
+		},
+		{
+			name: "workflow resume route",
+			yaml: "does: x\napi:\n  - {path: /approve, workflow: hitl, event: approval}\n",
+			check: func(t *testing.T, m *Manifest) {
+				if m.API[0].Event != "approval" || m.API[0].Workflow != "hitl" {
+					t.Fatalf("resume route: %+v", m.API[0])
+				}
+			},
+		},
+		{name: "no api key", yaml: "does: x\n", check: func(t *testing.T, m *Manifest) {
+			if len(m.API) != 0 {
+				t.Fatalf("api: %+v", m.API)
+			}
+		}},
+		{name: "missing path", yaml: "does: x\napi:\n  - {agent: a}\n", wantErr: "path"},
+		{name: "relative path", yaml: "does: x\napi:\n  - {path: ask, agent: a}\n", wantErr: "path"},
+		{name: "dot dot escape", yaml: "does: x\napi:\n  - {path: /../secret, agent: a}\n", wantErr: ".."},
+		{name: "dot dot inside", yaml: "does: x\napi:\n  - {path: /a/../../b, agent: a}\n", wantErr: ".."},
+		{name: "absolute url", yaml: "does: x\napi:\n  - {path: \"http://evil/x\", agent: a}\n", wantErr: "path"},
+		{name: "double slash", yaml: "does: x\napi:\n  - {path: \"//evil\", agent: a}\n", wantErr: "path"},
+		{name: "trailing slash", yaml: "does: x\napi:\n  - {path: /ask/, agent: a}\n", wantErr: "path"},
+		{name: "wildcard pattern", yaml: "does: x\napi:\n  - {path: \"/ask/{id}\", agent: a}\n", wantErr: "path"},
+		{name: "no target", yaml: "does: x\napi:\n  - {path: /ask}\n", wantErr: "agent"},
+		{name: "two targets", yaml: "does: x\napi:\n  - {path: /ask, agent: a, workflow: w}\n", wantErr: "exactly one"},
+		{name: "bad method", yaml: "does: x\napi:\n  - {path: /ask, method: TRACE, agent: a}\n", wantErr: "method"},
+		{name: "bad auth", yaml: "does: x\napi:\n  - {path: /ask, agent: a, auth: none}\n", wantErr: "auth"},
+		{name: "webhook without secret env", yaml: "does: x\napi:\n  - {path: /ask, agent: a, auth: webhook}\n", wantErr: "secretEnv"},
+		{name: "secret env on token route", yaml: "does: x\napi:\n  - {path: /ask, agent: a, secretEnv: NEXUS_HOOK_SECRET}\n", wantErr: "secretEnv"},
+		{name: "secret env is a name not a value", yaml: "does: x\napi:\n  - {path: /ask, agent: a, auth: webhook, secretEnv: \"not a name\"}\n", wantErr: "secretEnv"},
+		{name: "rate on token route", yaml: "does: x\napi:\n  - {path: /ask, agent: a, ratePerMinute: 10}\n", wantErr: "ratePerMinute"},
+		{name: "negative rate", yaml: "does: x\napi:\n  - {path: /ask, agent: a, auth: public, ratePerMinute: -1}\n", wantErr: "ratePerMinute"},
+		{name: "event without workflow", yaml: "does: x\napi:\n  - {path: /ask, agent: a, event: approval}\n", wantErr: "event"},
+		{name: "duplicate route", yaml: "does: x\napi:\n  - {path: /ask, agent: a}\n  - {path: /ask, method: POST, agent: a}\n", wantErr: "duplicate"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeManifest(t, tc.yaml)
+			m, err := Load(dir)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("want error containing %q, got %v", tc.wantErr, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("load: %v", err)
+			}
+			tc.check(t, m)
+		})
+	}
+}
+
 func TestLoadMissingFile(t *testing.T) {
 	if _, err := Load(t.TempDir()); err == nil {
 		t.Fatal("want error for missing agent.yaml")

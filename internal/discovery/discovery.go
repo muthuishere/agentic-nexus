@@ -142,21 +142,10 @@ func (r *Registry) Scan(ctx context.Context) (added, updated, removed []string, 
 	}
 
 	r.mu.Lock()
-	for _, c := range changes {
-		if c.old != "" && c.old != c.entry.Name {
-			delete(r.entries, c.old)
-		}
-		if _, existed := r.hashes[c.dir]; existed {
-			updated = append(updated, c.entry.Name)
-		} else {
-			added = append(added, c.entry.Name)
-		}
-		if old, ok := r.entries[c.entry.Name]; ok && old.Compiled != c.entry.Compiled {
-			old.Compiled.Close()
-		}
-		r.entries[c.entry.Name] = c.entry
-		r.hashes[c.dir] = c.hash
-	}
+	// Deletions first: a name held by a folder that no longer exists must not
+	// block the folder that would now legitimately claim it. Committing changes
+	// before processing removals made a resolved conflict look unresolved for a
+	// whole extra scan.
 	for dir := range r.hashes {
 		if !seen[dir] {
 			delete(r.hashes, dir)
@@ -168,6 +157,36 @@ func (r *Registry) Scan(ctx context.Context) (added, updated, removed []string, 
 				}
 			}
 		}
+	}
+
+	for _, c := range changes {
+		if c.old != "" && c.old != c.entry.Name {
+			delete(r.entries, c.old)
+		}
+		// Two folders claiming one agent name is a genuine conflict: the name is
+		// the agent's identity AND the mount point of its custom `api:` routes
+		// (design D7), so silently letting the later folder win would move
+		// someone else's routes. The conflicting folder fails, is reported, and
+		// every other folder keeps working. Its hash is NOT recorded, so removing
+		// the winner lets a later scan load it.
+		if prev, ok := r.entries[c.entry.Name]; ok && prev.Dir != c.dir {
+			errs = append(errs, LoadError{
+				Dir: c.dir,
+				Err: fmt.Errorf("agent name %q is already claimed by %s", c.entry.Name, prev.Dir),
+			})
+			c.entry.Compiled.Close()
+			continue
+		}
+		if _, existed := r.hashes[c.dir]; existed {
+			updated = append(updated, c.entry.Name)
+		} else {
+			added = append(added, c.entry.Name)
+		}
+		if old, ok := r.entries[c.entry.Name]; ok && old.Compiled != c.entry.Compiled {
+			old.Compiled.Close()
+		}
+		r.entries[c.entry.Name] = c.entry
+		r.hashes[c.dir] = c.hash
 	}
 	r.errs = errs
 	r.mu.Unlock()

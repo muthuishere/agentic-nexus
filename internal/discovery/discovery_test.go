@@ -44,6 +44,50 @@ func TestScanDiscoversAgentsAndIsolatesBrokenFolder(t *testing.T) {
 	}
 }
 
+// Two folders claiming one agent name is a conflict, not a race the later
+// folder wins: the name is also the mount point of that folder's custom `api:`
+// routes (M1 design D7). The loser is reported and isolated; everyone else works.
+func TestScanReportsAgentNameConflictAndIsolatesIt(t *testing.T) {
+	root := t.TempDir()
+	writeAgent(t, root, "alpha", "name: shared\ndoes: first\n")
+	writeAgent(t, root, "beta", "name: shared\ndoes: second\n")
+	writeAgent(t, root, "gamma", "does: unaffected\n")
+
+	r := NewRegistry(root, nil)
+	if _, _, _, err := r.Scan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Agents()) != 2 {
+		t.Fatalf("agents: %+v", r.Agents())
+	}
+	if _, ok := r.Get("gamma"); !ok {
+		t.Fatal("the conflict must not take down an unrelated folder")
+	}
+	e, ok := r.Get("shared")
+	if !ok || !strings.HasSuffix(e.Dir, "alpha") {
+		t.Fatalf("first folder should own the name: %+v", e)
+	}
+	errs := r.Errors()
+	if len(errs) != 1 || !strings.Contains(errs[0].Dir, "beta") || !strings.Contains(errs[0].Err.Error(), "already claimed") {
+		t.Fatalf("conflict not reported: %+v", errs)
+	}
+
+	// Removing the winner frees the name for the folder that lost.
+	if err := os.RemoveAll(filepath.Join(root, "alpha")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := r.Scan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	e, ok = r.Get("shared")
+	if !ok || !strings.HasSuffix(e.Dir, "beta") {
+		t.Fatalf("name not released to beta: %+v (errors %+v)", e, r.Errors())
+	}
+	if len(r.Errors()) != 0 {
+		t.Fatalf("conflict still reported after it was resolved: %+v", r.Errors())
+	}
+}
+
 func TestScanDetectsChangeAddRemove(t *testing.T) {
 	root := t.TempDir()
 	alphaDir := writeAgent(t, root, "alpha", "does: a\n")
