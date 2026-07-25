@@ -104,13 +104,20 @@ func mountPoint(folder string, r manifest.APIRoute) (string, error) {
 // It is a pure function of the current registry state, so calling it twice
 // reports the same thing twice — the route table never accumulates.
 func (s *Server) CustomRoutes() ([]CustomRoute, []RouteError) {
+	if s.Registry == nil {
+		return nil, nil
+	}
+	return routeTable(s.Registry.Agents())
+}
+
+// routeTable is the pure core of CustomRoutes: entries in, mountable routes and
+// per-folder failures out. Pure so the conflict rules are testable without a
+// filesystem or a mux.
+func routeTable(entries []*discovery.Entry) ([]CustomRoute, []RouteError) {
 	var mounted []CustomRoute
 	var errs []RouteError
-	if s.Registry == nil {
-		return mounted, errs
-	}
 	claimed := map[string]string{}
-	for _, e := range s.Registry.Agents() {
+	for _, e := range entries {
 		if e.Manifest == nil || len(e.Manifest.API) == 0 {
 			continue
 		}

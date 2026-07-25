@@ -278,10 +278,6 @@ func (s *Server) getAgent(w http.ResponseWriter, r *http.Request) {
 
 // ---- runs ----
 
-type runRequest struct {
-	Prompt string `json:"prompt"`
-}
-
 // startRun launches the run and streams its events as SSE until done.
 func (s *Server) startRun(w http.ResponseWriter, r *http.Request) {
 	e, ok := s.Registry.Get(r.PathValue("name"))
@@ -289,16 +285,33 @@ func (s *Server) startRun(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	var req runRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Prompt == "" {
+	var body map[string]any
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxCustomBody)).Decode(&body); err != nil {
 		http.Error(w, "body must be JSON with a non-empty prompt", http.StatusBadRequest)
 		return
 	}
+	prompt, _ := body["prompt"].(string)
+	if prompt == "" {
+		http.Error(w, "body must be JSON with a non-empty prompt", http.StatusBadRequest)
+		return
+	}
+	// Request-context DI (task 7.4): this run's effective configuration is
+	// resolved from the caller's identity, not read off the folder. Extra
+	// instructions are applied here; the rest of the spec is reported on the
+	// stream so a caller sees what was resolved and what was refused.
+	spec := s.resolveRun(r, e, overridesFrom(r, body))
+	if spec.Instructions != "" {
+		prompt = spec.Instructions + "\n\n" + prompt
+	}
+
 	runID := executor.NewRunID()
 	run := s.Streams.Create(runID)
+	for _, field := range spec.Refused {
+		run.Publish(stream.EventStatus, "override refused (token lacks the "+string(OverrideScope)+" scope): "+field)
+	}
 
 	go func() {
-		outcome, err := s.Executor.Execute(r.Context(), e, runID, req.Prompt, func(ev executor.Event) {
+		outcome, err := s.Executor.Execute(r.Context(), e, runID, prompt, func(ev executor.Event) {
 			t := stream.EventStatus
 			if ev.Type == "chunk" {
 				t = stream.EventChunk
