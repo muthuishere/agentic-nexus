@@ -8,7 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	"fmt"
 	"github.com/muthuishere/agentic-nexus/internal/workflow"
+	"os"
+	"path/filepath"
 )
 
 func TestHTTPStep(t *testing.T) {
@@ -182,3 +185,86 @@ func (m *memStore) PutEvent(string, string, map[string]any) error { return nil }
 func (m *memStore) GetEvent(string, string) (map[string]any, bool, error) { return nil, false, nil }
 
 var errNoRun = errors.New("no such run")
+
+func TestFileStep(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "diff.patch"), []byte("--- a\n+++ b\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "sub", "data.json"), []byte(`{"n":3}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A secret living outside the project, and a symlink pointing at it.
+	outside := t.TempDir()
+	secretPath := filepath.Join(outside, "secret.txt")
+	if err := os.WriteFile(secretPath, []byte("NOT-A-REAL-SECRET-VALUE"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secretPath, filepath.Join(root, "link.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	r := &Runner{Root: root}
+	ctx := context.Background()
+
+	t.Run("reads a file and parses json", func(t *testing.T) {
+		out, err := r.Invoke(ctx, workflow.KindFile, "", map[string]any{"path": "diff.patch"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out["text"] != "--- a\n+++ b\n" || out["answer"] != out["text"] || out["bytes"] != 12 {
+			t.Fatalf("out = %#v", out)
+		}
+		out, err = r.Invoke(ctx, workflow.KindFile, "", map[string]any{"path": "sub/data.json"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed, ok := out["json"].(map[string]any)
+		if !ok || parsed["n"] != float64(3) {
+			t.Fatalf("json = %#v", out["json"])
+		}
+	})
+
+	t.Run("path escapes are refused", func(t *testing.T) {
+		// Each of these would otherwise turn a workflow file into a
+		// file-disclosure primitive.
+		cases := []struct{ name, path string }{
+			{"parent traversal", "../" + filepath.Base(outside) + "/secret.txt"},
+			{"absolute path", secretPath},
+			{"home relative", "~/.ssh/id_rsa"},
+			{"symlink out of the project", "link.txt"},
+			{"empty", ""},
+			{"directory", "sub"},
+			{"missing", "nope.txt"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				out, err := r.Invoke(ctx, workflow.KindFile, "", map[string]any{"path": tc.path})
+				if err == nil {
+					t.Fatalf("want a refusal, read %#v", out)
+				}
+				if out != nil && strings.Contains(fmt.Sprint(out), "NOT-A-REAL-SECRET-VALUE") {
+					t.Fatal("outside content leaked into the step output")
+				}
+			})
+		}
+	})
+
+	t.Run("size limit", func(t *testing.T) {
+		big := &Runner{Root: root, MaxFileBytes: 4}
+		if _, err := big.Invoke(ctx, workflow.KindFile, "", map[string]any{"path": "diff.patch"}); err == nil {
+			t.Fatal("want an over-limit error")
+		}
+	})
+
+	t.Run("no root configured means no file access", func(t *testing.T) {
+		// The capability must be granted explicitly, not assumed.
+		bare := &Runner{}
+		if _, err := bare.Invoke(ctx, workflow.KindFile, "", map[string]any{"path": "diff.patch"}); err == nil {
+			t.Fatal("a Runner without Root must refuse file steps")
+		}
+	})
+}

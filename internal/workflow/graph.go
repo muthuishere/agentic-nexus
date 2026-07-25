@@ -22,6 +22,8 @@ const (
 	KindTool StepKind = "tool"
 	// KindHTTP calls an HTTP endpoint: `uses: http`.
 	KindHTTP StepKind = "http"
+	// KindFile reads a file from inside the project: `uses: file`.
+	KindFile StepKind = "file"
 	// KindWorkflow runs another workflow: `uses: workflow:<name>`.
 	KindWorkflow StepKind = "workflow"
 )
@@ -105,9 +107,9 @@ type Graph struct {
 func validKind(uses string) error {
 	kind, target, found := strings.Cut(uses, ":")
 	switch StepKind(kind) {
-	case KindHTTP:
+	case KindHTTP, KindFile:
 		if found {
-			return fmt.Errorf("uses %q: http takes no target", uses)
+			return fmt.Errorf("uses %q: %s takes no target", uses, kind)
 		}
 		return nil
 	case KindAgent, KindTool, KindWorkflow:
@@ -116,7 +118,7 @@ func validKind(uses string) error {
 		}
 		return nil
 	default:
-		return fmt.Errorf("uses %q: unknown step kind (want agent:<name>, tool:<name>, workflow:<name> or http)", uses)
+		return fmt.Errorf("uses %q: unknown step kind (want agent:<name>, tool:<name>, workflow:<name>, http or file)", uses)
 	}
 }
 

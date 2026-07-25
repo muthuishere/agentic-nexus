@@ -14,6 +14,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -38,6 +40,12 @@ type Runner struct {
 	NewRunID func() string
 	// MaxDepth bounds sub-workflow nesting (0 ⇒ 8).
 	MaxDepth int
+	// Root confines `file` steps. Empty ⇒ file steps are refused: a workflow
+	// engine that reads arbitrary paths by default is a file-disclosure primitive,
+	// so the capability has to be granted explicitly.
+	Root string
+	// MaxFileBytes caps a file step's read (0 ⇒ 8 MiB).
+	MaxFileBytes int64
 }
 
 // Invoke is the workflow.Invoke the engine calls.
@@ -49,6 +57,8 @@ func (r *Runner) Invoke(ctx context.Context, kind workflow.StepKind, target stri
 		return r.runTool(ctx, target, in)
 	case workflow.KindHTTP:
 		return r.runHTTP(ctx, in)
+	case workflow.KindFile:
+		return r.runFile(in)
 	case workflow.KindWorkflow:
 		return r.runWorkflow(ctx, target, in)
 	default:
@@ -189,6 +199,89 @@ func (r *Runner) runHTTP(ctx context.Context, in map[string]any) (map[string]any
 		return nil, fmt.Errorf("http %s %s: status %d", method, url, resp.StatusCode)
 	}
 	return out, nil
+}
+
+// runFile reads a file from inside the project root. This is what lets a CI
+// workflow feed a diff, a log, or a report to an agent without an HTTP hop.
+//
+// The path is confined to Root: no absolute paths, no "..", and no symlink that
+// resolves outside — the same discipline the self-extension tools use, for the
+// same reason (a workflow file is data someone may have written without thinking
+// about what it can reach).
+func (r *Runner) runFile(in map[string]any) (map[string]any, error) {
+	if r.Root == "" {
+		return nil, fmt.Errorf("file steps are not available in this context (no project root configured)")
+	}
+	rel, err := requireString(in, "path")
+	if err != nil {
+		return nil, err
+	}
+	full, err := r.resolveInRoot(rel)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(full)
+	if err != nil {
+		return nil, err
+	}
+	if info.IsDir() {
+		return nil, fmt.Errorf("file step path %q is a directory", rel)
+	}
+	limit := r.MaxFileBytes
+	if limit <= 0 {
+		limit = 8 << 20
+	}
+	if info.Size() > limit {
+		return nil, fmt.Errorf("file step path %q is %d bytes, over the %d-byte limit", rel, info.Size(), limit)
+	}
+	f, err := os.Open(full)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, limit))
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]any{"path": rel, "bytes": len(raw), "text": string(raw)}
+	// A step whose output is text is verifiable like any other, so expose it
+	// under the key the grounding gate reads.
+	out["answer"] = string(raw)
+	var parsed any
+	if json.Unmarshal(raw, &parsed) == nil {
+		out["json"] = parsed
+	}
+	return out, nil
+}
+
+// resolveInRoot turns a workflow-supplied relative path into an absolute path
+// proven to sit inside Root, following symlinks before deciding.
+func (r *Runner) resolveInRoot(rel string) (string, error) {
+	if rel == "" || strings.ContainsRune(rel, 0) {
+		return "", fmt.Errorf("file step path is empty or contains a NUL byte")
+	}
+	if filepath.IsAbs(rel) || strings.HasPrefix(rel, "~") {
+		return "", fmt.Errorf("file step path %q must be relative to the project", rel)
+	}
+	root, err := filepath.EvalSymlinks(r.Root)
+	if err != nil {
+		return "", err
+	}
+	full := filepath.Join(root, filepath.FromSlash(rel))
+	resolved, err := filepath.EvalSymlinks(full)
+	if err != nil {
+		// A path that does not exist yet cannot be read anyway; report the plain
+		// error rather than leaking whether an ancestor exists.
+		return "", err
+	}
+	relCheck, err := filepath.Rel(root, resolved)
+	if err != nil {
+		return "", err
+	}
+	if relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("file step path %q escapes the project root", rel)
+	}
+	return resolved, nil
 }
 
 // runWorkflow runs a sub-workflow as its own durable run and returns its outputs.

@@ -120,7 +120,8 @@ func (a *App) workflowRun(ctx context.Context, args []string) error {
 	}
 
 	bind := &storebind.WorkflowStore{Store: p.store}
-	runner := &steps.Runner{Agents: p.registry, Executor: p.executor, Workflows: reg}
+	// Root confines `file` steps to the project directory.
+	runner := &steps.Runner{Agents: p.registry, Executor: p.executor, Workflows: reg, Root: a.Dir}
 	engine := workflow.NewEngine(bind, runner.Invoke)
 	runner.Engine = engine
 
