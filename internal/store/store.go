@@ -1,10 +1,15 @@
-// Package store is the platform's single SQLite database with domain
-// partitions (ADR 0001 decision 5): conversations (the toolnexus
-// ConversationStore seam), stored_agents, runs, scores, schedules.
+// Package store is the platform's single database with domain partitions
+// (ADR 0001 decision 5): the M0 partitions — conversations (the toolnexus
+// ConversationStore seam), stored_agents, runs, scores, schedules — plus the M1
+// partitions in workflow.go, gateway.go, fleet.go and cost.go.
 //
-// Pure-Go driver (modernc.org/sqlite) keeps the single-static-binary promise.
-// One connection (MaxOpenConns(1)) + busy_timeout serializes writers — the S8
-// spike lesson. All timestamps are RFC3339Nano UTC.
+// Two drivers, one schema (M1 design D10): SQLite (modernc.org/sqlite, pure Go,
+// the zero-config default that keeps the single-static-binary promise) and
+// Postgres (pgx/v5) for a shared hub. Dialect differences live ONLY in
+// dialect.go; migrations are ordered, embedded and idempotent (migrate.go).
+//
+// On SQLite one connection (MaxOpenConns(1)) + busy_timeout serializes writers —
+// the S8 spike lesson. All timestamps are RFC3339Nano UTC text in both dialects.
 package store
 
 import (
@@ -15,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "modernc.org/sqlite"
 )
 
@@ -33,81 +39,90 @@ const (
 	ScheduleSourceTool     ScheduleSource = "tool"
 )
 
-const schema = `
-CREATE TABLE IF NOT EXISTS conversations (
-	id       TEXT PRIMARY KEY,
-	messages TEXT NOT NULL,
-	updated_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS stored_agents (
-	name          TEXT PRIMARY KEY,
-	dir           TEXT NOT NULL,
-	manifest_hash TEXT NOT NULL,
-	compiled_at   TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS runs (
-	id          TEXT PRIMARY KEY,
-	agent       TEXT NOT NULL,
-	prompt      TEXT NOT NULL,
-	status      TEXT NOT NULL,
-	answer      TEXT NOT NULL DEFAULT '',
-	tokens      INTEGER NOT NULL DEFAULT 0,
-	turns       INTEGER NOT NULL DEFAULT 0,
-	verdict     TEXT NOT NULL DEFAULT '',
-	started_at  TEXT NOT NULL,
-	finished_at TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_runs_agent ON runs(agent, started_at);
-CREATE TABLE IF NOT EXISTS scores (
-	run_id     TEXT NOT NULL,
-	agent      TEXT NOT NULL,
-	scorer     TEXT NOT NULL,
-	value      REAL NOT NULL,
-	verdict    TEXT NOT NULL,
-	reason     TEXT NOT NULL,
-	created_at TEXT NOT NULL,
-	PRIMARY KEY (run_id, scorer)
-);
-CREATE INDEX IF NOT EXISTS idx_scores_agent ON scores(agent, scorer);
-CREATE TABLE IF NOT EXISTS schedules (
-	id         INTEGER PRIMARY KEY AUTOINCREMENT,
-	agent      TEXT NOT NULL,
-	cron       TEXT NOT NULL,
-	prompt     TEXT NOT NULL,
-	source     TEXT NOT NULL,
-	next_run   TEXT NOT NULL,
-	created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS schedule_ticks (
-	schedule_id INTEGER NOT NULL,
-	due         TEXT NOT NULL,
-	fired_at    TEXT NOT NULL,
-	PRIMARY KEY (schedule_id, due)
-);
-`
-
 // Store is the composite platform store.
 type Store struct {
-	db *sql.DB
+	db  *sql.DB
+	d   Dialect
+	now func() time.Time
 }
 
-// Open opens (creating if needed) the platform database at path and ensures
-// the schema. Use ":memory:" for hermetic tests.
-func Open(path string) (*Store, error) {
-	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)")
+// Open opens (creating if needed) the platform database and applies the
+// migrations. dsn is either a SQLite path (the default — ":memory:" for
+// hermetic tests) or a Postgres URL ("postgres://..." / "postgresql://...").
+func Open(dsn string) (*Store, error) {
+	d := dialectOf(dsn)
+	connStr := dsn
+	if d == DialectSQLite {
+		connStr = dsn + "?_pragma=busy_timeout(5000)"
+	}
+	db, err := sql.Open(d.driverName(), connStr)
 	if err != nil {
-		return nil, fmt.Errorf("open %s: %w", path, err)
+		return nil, fmt.Errorf("open %s store: %w", d, err)
 	}
-	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema); err != nil {
+	if d == DialectSQLite {
+		// One writer: SQLite serializes writes anyway, and this removes
+		// SQLITE_BUSY entirely (S8 lesson).
+		db.SetMaxOpenConns(1)
+	} else {
+		db.SetMaxOpenConns(10)
+		db.SetMaxIdleConns(5)
+		db.SetConnMaxLifetime(30 * time.Minute)
+	}
+	s := &Store{db: db, d: d, now: time.Now}
+	if err := s.migrate(); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("ensure schema: %w", err)
+		return nil, fmt.Errorf("migrate %s store: %w", d, err)
 	}
-	return &Store{db: db}, nil
+	return s, nil
 }
 
 // Close closes the underlying database.
 func (s *Store) Close() error { return s.db.Close() }
+
+// Dialect reports which driver backs this store.
+func (s *Store) Dialect() Dialect { return s.d }
+
+// SetClock injects the clock used by every time-dependent READ in this store —
+// node liveness and LLM-cache expiry — so those are testable without sleeping
+// and without a background sweeper goroutine. Not safe to call concurrently with
+// store use; call it right after Open.
+func (s *Store) SetClock(f func() time.Time) {
+	if f != nil {
+		s.now = f
+	}
+}
+
+// exec/query/queryRow are the ONLY paths to the database in this package: they
+// rebind the canonical `?` placeholders for the active dialect.
+func (s *Store) exec(q string, args ...any) (sql.Result, error) {
+	return s.db.Exec(s.d.rebind(q), args...)
+}
+
+func (s *Store) query(q string, args ...any) (*sql.Rows, error) {
+	return s.db.Query(s.d.rebind(q), args...)
+}
+
+func (s *Store) queryRow(q string, args ...any) *sql.Row {
+	return s.db.QueryRow(s.d.rebind(q), args...)
+}
+
+// insertReturningID inserts a row into a table with a generated integer id and
+// returns it. SQLite uses LastInsertId, Postgres a RETURNING clause (pgx does
+// not implement LastInsertId).
+func (s *Store) insertReturningID(q string, args ...any) (int64, error) {
+	if s.d == DialectPostgres {
+		var id int64
+		if err := s.queryRow(q+" RETURNING id", args...).Scan(&id); err != nil {
+			return 0, err
+		}
+		return id, nil
+	}
+	res, err := s.exec(q, args...)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
 
 func ts(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
 
@@ -138,14 +153,14 @@ type RunFilter struct {
 
 // CreateRun inserts the initial (running) run row.
 func (s *Store) CreateRun(r Run) error {
-	_, err := s.db.Exec(`INSERT INTO runs (id, agent, prompt, status, started_at) VALUES (?, ?, ?, ?, ?)`,
+	_, err := s.exec(`INSERT INTO runs (id, agent, prompt, status, started_at) VALUES (?, ?, ?, ?, ?)`,
 		r.ID, r.Agent, r.Prompt, r.Status, ts(r.StartedAt))
 	return err
 }
 
 // FinishRun records a run's terminal state.
 func (s *Store) FinishRun(id, status, answer string, tokens, turns int, verdict string, finished time.Time) error {
-	res, err := s.db.Exec(`UPDATE runs SET status=?, answer=?, tokens=?, turns=?, verdict=?, finished_at=? WHERE id=?`,
+	res, err := s.exec(`UPDATE runs SET status=?, answer=?, tokens=?, turns=?, verdict=?, finished_at=? WHERE id=?`,
 		status, answer, tokens, turns, verdict, ts(finished), id)
 	if err != nil {
 		return err
@@ -158,7 +173,7 @@ func (s *Store) FinishRun(id, status, answer string, tokens, turns int, verdict 
 
 // GetRun returns one run row.
 func (s *Store) GetRun(id string) (Run, error) {
-	row := s.db.QueryRow(`SELECT id, agent, prompt, status, answer, tokens, turns, verdict, started_at, finished_at FROM runs WHERE id=?`, id)
+	row := s.queryRow(`SELECT id, agent, prompt, status, answer, tokens, turns, verdict, started_at, finished_at FROM runs WHERE id=?`, id)
 	return scanRun(row)
 }
 
@@ -183,7 +198,7 @@ func (s *Store) ListRuns(f RunFilter) ([]Run, error) {
 		q += " LIMIT ?"
 		args = append(args, f.Limit)
 	}
-	rows, err := s.db.Query(q, args...)
+	rows, err := s.query(q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -238,7 +253,7 @@ type Score struct {
 
 // SaveScore upserts one score on (run_id, scorer).
 func (s *Store) SaveScore(sc Score) error {
-	_, err := s.db.Exec(`
+	_, err := s.exec(`
 INSERT INTO scores (run_id, agent, scorer, value, verdict, reason, created_at)
 VALUES (?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(run_id, scorer) DO UPDATE SET
@@ -250,7 +265,7 @@ ON CONFLICT(run_id, scorer) DO UPDATE SET
 
 // ScoresByRun returns all scores for one run, ordered by scorer.
 func (s *Store) ScoresByRun(runID string) ([]Score, error) {
-	rows, err := s.db.Query(`SELECT run_id, agent, scorer, value, verdict, reason, created_at FROM scores WHERE run_id=? ORDER BY scorer`, runID)
+	rows, err := s.query(`SELECT run_id, agent, scorer, value, verdict, reason, created_at FROM scores WHERE run_id=? ORDER BY scorer`, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -272,7 +287,7 @@ func (s *Store) ScoresByRun(runID string) ([]Score, error) {
 
 // AgentScoreAverage returns the mean value and count for (agent, scorer).
 func (s *Store) AgentScoreAverage(agent, scorer string) (avg float64, n int, err error) {
-	row := s.db.QueryRow(`SELECT COALESCE(AVG(value), 0), COUNT(*) FROM scores WHERE agent=? AND scorer=?`, agent, scorer)
+	row := s.queryRow(`SELECT COALESCE(AVG(value), 0), COUNT(*) FROM scores WHERE agent=? AND scorer=?`, agent, scorer)
 	err = row.Scan(&avg, &n)
 	return avg, n, err
 }
@@ -282,19 +297,19 @@ func (s *Store) AgentScoreAverage(agent, scorer string) (avg float64, n int, err
 // Conversations returns the conversations partition as a toolnexus-compatible
 // ConversationStore (Get returns nil for an absent id).
 func (s *Store) Conversations() *ConversationStore {
-	return &ConversationStore{db: s.db}
+	return &ConversationStore{st: s}
 }
 
 // ConversationStore implements toolnexus's two-method ConversationStore over
 // the conversations partition. Transcripts are stored as one JSON array per id.
 type ConversationStore struct {
-	db *sql.DB
+	st *Store
 }
 
 // Get returns the stored transcript for id, or nil when none exists.
 func (c *ConversationStore) Get(id string) ([]any, error) {
 	var raw string
-	err := c.db.QueryRow(`SELECT messages FROM conversations WHERE id=?`, id).Scan(&raw)
+	err := c.st.queryRow(`SELECT messages FROM conversations WHERE id=?`, id).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -314,10 +329,10 @@ func (c *ConversationStore) Save(id string, messages []any) error {
 	if err != nil {
 		return err
 	}
-	_, err = c.db.Exec(`
+	_, err = c.st.exec(`
 INSERT INTO conversations (id, messages, updated_at) VALUES (?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET messages = excluded.messages, updated_at = excluded.updated_at`,
-		id, string(raw), ts(time.Now()))
+		id, string(raw), ts(c.st.now()))
 	return err
 }
 
@@ -333,7 +348,7 @@ type StoredAgent struct {
 
 // UpsertStoredAgent records (or refreshes) a discovered agent folder.
 func (s *Store) UpsertStoredAgent(a StoredAgent) error {
-	_, err := s.db.Exec(`
+	_, err := s.exec(`
 INSERT INTO stored_agents (name, dir, manifest_hash, compiled_at) VALUES (?, ?, ?, ?)
 ON CONFLICT(name) DO UPDATE SET dir = excluded.dir,
 	manifest_hash = excluded.manifest_hash, compiled_at = excluded.compiled_at`,
@@ -343,13 +358,13 @@ ON CONFLICT(name) DO UPDATE SET dir = excluded.dir,
 
 // DeleteStoredAgent removes a registry row.
 func (s *Store) DeleteStoredAgent(name string) error {
-	_, err := s.db.Exec(`DELETE FROM stored_agents WHERE name=?`, name)
+	_, err := s.exec(`DELETE FROM stored_agents WHERE name=?`, name)
 	return err
 }
 
 // ListStoredAgents returns the registry ordered by name.
 func (s *Store) ListStoredAgents() ([]StoredAgent, error) {
-	rows, err := s.db.Query(`SELECT name, dir, manifest_hash, compiled_at FROM stored_agents ORDER BY name`)
+	rows, err := s.query(`SELECT name, dir, manifest_hash, compiled_at FROM stored_agents ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -384,24 +399,20 @@ type Schedule struct {
 
 // CreateSchedule inserts a schedule and returns its id.
 func (s *Store) CreateSchedule(sc Schedule) (int64, error) {
-	res, err := s.db.Exec(`INSERT INTO schedules (agent, cron, prompt, source, next_run, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+	return s.insertReturningID(`INSERT INTO schedules (agent, cron, prompt, source, next_run, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
 		sc.Agent, sc.Cron, sc.Prompt, string(sc.Source), ts(sc.NextRun), ts(sc.CreatedAt))
-	if err != nil {
-		return 0, err
-	}
-	return res.LastInsertId()
 }
 
 // DeleteSchedule removes one schedule.
 func (s *Store) DeleteSchedule(id int64) error {
-	_, err := s.db.Exec(`DELETE FROM schedules WHERE id=?`, id)
+	_, err := s.exec(`DELETE FROM schedules WHERE id=?`, id)
 	return err
 }
 
 // DeleteManifestSchedules removes an agent's manifest-sourced schedules
 // (tool-created ones survive recompiles).
 func (s *Store) DeleteManifestSchedules(agent string) error {
-	_, err := s.db.Exec(`DELETE FROM schedules WHERE agent=? AND source=?`, agent, string(ScheduleSourceManifest))
+	_, err := s.exec(`DELETE FROM schedules WHERE agent=? AND source=?`, agent, string(ScheduleSourceManifest))
 	return err
 }
 
@@ -414,7 +425,7 @@ func (s *Store) ListSchedules(agent string) ([]Schedule, error) {
 		args = append(args, agent)
 	}
 	q += ` ORDER BY id`
-	rows, err := s.db.Query(q, args...)
+	rows, err := s.query(q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -440,7 +451,7 @@ func (s *Store) ListSchedules(agent string) ([]Schedule, error) {
 
 // SetScheduleNextRun persists a schedule's next due time.
 func (s *Store) SetScheduleNextRun(id int64, next time.Time) error {
-	_, err := s.db.Exec(`UPDATE schedules SET next_run=? WHERE id=?`, ts(next), id)
+	_, err := s.exec(`UPDATE schedules SET next_run=? WHERE id=?`, ts(next), id)
 	return err
 }
 
@@ -448,8 +459,9 @@ func (s *Store) SetScheduleNextRun(id int64, next time.Time) error {
 // with no error — when that tick was already recorded, which is exactly the
 // no-double-fire guarantee across restarts.
 func (s *Store) RecordTick(scheduleID int64, due time.Time) (bool, error) {
-	res, err := s.db.Exec(`INSERT OR IGNORE INTO schedule_ticks (schedule_id, due, fired_at) VALUES (?, ?, ?)`,
-		scheduleID, ts(due), ts(time.Now()))
+	res, err := s.exec(`INSERT INTO schedule_ticks (schedule_id, due, fired_at) VALUES (?, ?, ?)
+ON CONFLICT (schedule_id, due) DO NOTHING`,
+		scheduleID, ts(due), ts(s.now()))
 	if err != nil {
 		return false, err
 	}

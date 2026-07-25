@@ -1,14 +1,39 @@
 package store
 
 import (
+	"database/sql"
+	"fmt"
+	"net/url"
+	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
-func openTemp(t *testing.T) *Store {
+// ---- conformance harness (task 1.6) ----
+//
+// Every store behaviour is a storeCase in one table, and the table runs against
+// every driver. Postgres runs only when NEXUS_TEST_PG names a DSN and SKIPS
+// loudly otherwise — it never silently passes.
+
+// storeCase is one behaviour of the store, driver-independent.
+type storeCase struct {
+	name string
+	run  func(t *testing.T, f *fixture)
+}
+
+// fixture hands one case a dedicated database it may open and reopen.
+type fixture struct {
+	dsn string
+}
+
+// open opens the fixture's database; calling it twice reopens the SAME database,
+// which is what the durability cases assert on.
+func (f *fixture) open(t *testing.T) *Store {
 	t.Helper()
-	s, err := Open(filepath.Join(t.TempDir(), "nexus.db"))
+	s, err := Open(f.dsn)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -16,28 +41,151 @@ func openTemp(t *testing.T) *Store {
 	return s
 }
 
-func TestOpenCreatesSchemaAndReopens(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "nexus.db")
-	s, err := Open(path)
-	if err != nil {
-		t.Fatalf("first open: %v", err)
+type driver struct {
+	name string
+	// fixture returns a fresh empty database, or t.Skip's when the driver is
+	// not available in this environment.
+	fixture func(t *testing.T) *fixture
+}
+
+func drivers() []driver {
+	return []driver{
+		{name: "sqlite", fixture: sqliteFixture},
+		{name: "postgres", fixture: postgresFixture},
 	}
+}
+
+func sqliteFixture(t *testing.T) *fixture {
+	t.Helper()
+	return &fixture{dsn: filepath.Join(t.TempDir(), "nexus.db")}
+}
+
+var pgSchemaSeq int64
+
+func postgresFixture(t *testing.T) *fixture {
+	t.Helper()
+	base := os.Getenv("NEXUS_TEST_PG")
+	if base == "" {
+		t.Skip("postgres conformance SKIPPED (not passed): set NEXUS_TEST_PG to a postgres DSN, e.g. postgres://nexus@localhost:5432/nexus_test?sslmode=disable")
+	}
+	admin, err := sql.Open("pgx", base)
+	if err != nil {
+		t.Fatalf("NEXUS_TEST_PG open: %v", err)
+	}
+	if err := admin.Ping(); err != nil {
+		admin.Close()
+		t.Fatalf("NEXUS_TEST_PG unreachable: %v", err)
+	}
+	schema := fmt.Sprintf("nexus_test_%d_%d", os.Getpid(), atomic.AddInt64(&pgSchemaSeq, 1))
+	if _, err := admin.Exec(`CREATE SCHEMA ` + schema); err != nil {
+		admin.Close()
+		t.Fatalf("create schema %s: %v", schema, err)
+	}
+	t.Cleanup(func() {
+		defer admin.Close()
+		if _, err := admin.Exec(`DROP SCHEMA ` + schema + ` CASCADE`); err != nil {
+			t.Logf("drop schema %s: %v", schema, err)
+		}
+	})
+	dsn, err := withSearchPath(base, schema)
+	if err != nil {
+		t.Fatalf("dsn: %v", err)
+	}
+	return &fixture{dsn: dsn}
+}
+
+func withSearchPath(dsn, schema string) (string, error) {
+	u, err := url.Parse(dsn)
+	if err != nil {
+		return "", err
+	}
+	q := u.Query()
+	q.Set("search_path", schema)
+	u.RawQuery = q.Encode()
+	return u.String(), nil
+}
+
+// TestStoreConformance is the whole store test suite: one table of behaviours,
+// executed against every driver.
+func TestStoreConformance(t *testing.T) {
+	cases := conformanceCases()
+	for _, d := range drivers() {
+		t.Run(d.name, func(t *testing.T) {
+			for _, c := range cases {
+				t.Run(c.name, func(t *testing.T) {
+					c.run(t, d.fixture(t))
+				})
+			}
+		})
+	}
+}
+
+func conformanceCases() []storeCase {
+	var all []storeCase
+	all = append(all, coreCases()...)
+	return all
+}
+
+// ---- M0 core behaviours ----
+
+func coreCases() []storeCase {
+	return []storeCase{
+		{"open creates schema and reopens", caseOpenReopen},
+		{"migrations are ordered and idempotent", caseMigrationsIdempotent},
+		{"run lifecycle", caseRunLifecycle},
+		{"list runs filters", caseListRunsFilters},
+		{"score upsert and aggregate", caseScoreUpsertAndAggregate},
+		{"conversations survive reopen", caseConversationsSurviveReopen},
+		{"stored agents upsert", caseStoredAgentsUpsert},
+		{"schedules crud and ticks", caseSchedulesCRUDAndTicks},
+		{"delete manifest schedules for agent", caseDeleteManifestSchedules},
+		{"no credential columns anywhere", caseNoCredentialColumns},
+	}
+}
+
+func caseOpenReopen(t *testing.T, f *fixture) {
+	s := f.open(t)
 	if err := s.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
-	s2, err := Open(path)
-	if err != nil {
-		t.Fatalf("reopen: %v", err)
-	}
-	defer s2.Close()
+	s2 := f.open(t)
 	if _, err := s2.ListRuns(RunFilter{}); err != nil {
 		t.Fatalf("query after reopen: %v", err)
 	}
 }
 
-func TestRunLifecycle(t *testing.T) {
-	s := openTemp(t)
+func caseMigrationsIdempotent(t *testing.T, f *fixture) {
+	s := f.open(t)
+	first, err := s.appliedMigrations()
+	if err != nil {
+		t.Fatalf("applied: %v", err)
+	}
+	if len(first) == 0 {
+		t.Fatal("no migrations recorded")
+	}
+	for i := 1; i < len(first); i++ {
+		if first[i-1] >= first[i] {
+			t.Fatalf("migrations not ordered: %v", first)
+		}
+	}
+	s.Close()
+
+	s2 := f.open(t)
+	second, err := s2.appliedMigrations()
+	if err != nil {
+		t.Fatalf("applied after reopen: %v", err)
+	}
+	if len(second) != len(first) {
+		t.Fatalf("re-applied migrations: %v then %v", first, second)
+	}
+	// A second Open must not have disturbed data-carrying tables either.
+	if _, err := s2.ListStoredAgents(); err != nil {
+		t.Fatalf("query after reopen: %v", err)
+	}
+}
+
+func caseRunLifecycle(t *testing.T, f *fixture) {
+	s := f.open(t)
 	started := time.Date(2026, 7, 23, 10, 0, 0, 0, time.UTC)
 	if err := s.CreateRun(Run{ID: "r1", Agent: "a", Prompt: "hi", Status: RunRunning, StartedAt: started}); err != nil {
 		t.Fatalf("create: %v", err)
@@ -60,10 +208,13 @@ func TestRunLifecycle(t *testing.T) {
 	if r.FinishedAt == nil || !r.FinishedAt.Equal(fin) {
 		t.Fatalf("finished_at: %v", r.FinishedAt)
 	}
+	if err := s.FinishRun("nope", RunFailed, "", 0, 0, "", fin); err == nil {
+		t.Fatal("finishing an unknown run must error")
+	}
 }
 
-func TestListRunsFilters(t *testing.T) {
-	s := openTemp(t)
+func caseListRunsFilters(t *testing.T, f *fixture) {
+	s := f.open(t)
 	base := time.Date(2026, 7, 23, 10, 0, 0, 0, time.UTC)
 	seed := []Run{
 		{ID: "r1", Agent: "a", Status: RunSucceeded, StartedAt: base},
@@ -110,8 +261,8 @@ func TestListRunsFilters(t *testing.T) {
 	}
 }
 
-func TestScoreUpsertAndAggregate(t *testing.T) {
-	s := openTemp(t)
+func caseScoreUpsertAndAggregate(t *testing.T, f *fixture) {
+	s := f.open(t)
 	now := time.Now().UTC()
 	sc := Score{RunID: "r1", Agent: "a", Scorer: "grounded-gate", Value: 0.0, Verdict: "unsupported", Reason: "claim x", CreatedAt: now}
 	if err := s.SaveScore(sc); err != nil {
@@ -141,13 +292,8 @@ func TestScoreUpsertAndAggregate(t *testing.T) {
 	}
 }
 
-func TestConversationStoreSurvivesReopen(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "nexus.db")
-	s, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+func caseConversationsSurviveReopen(t *testing.T, f *fixture) {
+	s := f.open(t)
 	cs := s.Conversations()
 	msgs := []any{
 		map[string]any{"role": "user", "content": "hi"},
@@ -162,11 +308,7 @@ func TestConversationStoreSurvivesReopen(t *testing.T) {
 	}
 	s.Close()
 
-	s2, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s2.Close()
+	s2 := f.open(t)
 	got, err := s2.Conversations().Get("c1")
 	if err != nil {
 		t.Fatal(err)
@@ -180,8 +322,8 @@ func TestConversationStoreSurvivesReopen(t *testing.T) {
 	}
 }
 
-func TestStoredAgentsUpsert(t *testing.T) {
-	s := openTemp(t)
+func caseStoredAgentsUpsert(t *testing.T, f *fixture) {
+	s := f.open(t)
 	now := time.Now().UTC()
 	if err := s.UpsertStoredAgent(StoredAgent{Name: "a", Dir: "/x/a", ManifestHash: "h1", CompiledAt: now}); err != nil {
 		t.Fatal(err)
@@ -205,8 +347,8 @@ func TestStoredAgentsUpsert(t *testing.T) {
 	}
 }
 
-func TestSchedulesCRUDAndTicks(t *testing.T) {
-	s := openTemp(t)
+func caseSchedulesCRUDAndTicks(t *testing.T, f *fixture) {
+	s := f.open(t)
 	now := time.Date(2026, 7, 23, 9, 0, 0, 0, time.UTC)
 	id, err := s.CreateSchedule(Schedule{Agent: "a", Cron: "0 9 * * *", Prompt: "digest", Source: ScheduleSourceManifest, NextRun: now, CreatedAt: now})
 	if err != nil {
@@ -254,8 +396,8 @@ func TestSchedulesCRUDAndTicks(t *testing.T) {
 	}
 }
 
-func TestDeleteManifestSchedulesForAgent(t *testing.T) {
-	s := openTemp(t)
+func caseDeleteManifestSchedules(t *testing.T, f *fixture) {
+	s := f.open(t)
 	now := time.Now().UTC()
 	mustCreate := func(agent string, src ScheduleSource) int64 {
 		id, err := s.CreateSchedule(Schedule{Agent: agent, Cron: "* * * * *", Prompt: "p", Source: src, NextRun: now, CreatedAt: now})
@@ -277,6 +419,34 @@ func TestDeleteManifestSchedulesForAgent(t *testing.T) {
 	for _, sc := range list {
 		if sc.Agent == "a" && sc.ID != toolID {
 			t.Fatalf("manifest schedule for a survived: %+v", sc)
+		}
+	}
+}
+
+// caseNoCredentialColumns is a standing guard: no table in this store may have a
+// column that looks like a place to park a provider credential. The gateway is
+// the package that holds keys, and it holds them in the process environment
+// only — nothing here may ever persist one.
+func caseNoCredentialColumns(t *testing.T, f *fixture) {
+	s := f.open(t)
+	cols, err := s.allColumns()
+	if err != nil {
+		t.Fatalf("introspect: %v", err)
+	}
+	if len(cols) == 0 {
+		t.Fatal("no columns introspected")
+	}
+	// "token" alone is allowed (it names a platform token IDENTIFIER, never a
+	// value); "*_hash" is allowed (a digest is not a credential).
+	banned := []string{"api_key", "apikey", "secret", "password", "passwd", "bearer", "authorization", "credential", "private_key"}
+	for _, c := range cols {
+		if strings.HasSuffix(c.column, "_hash") {
+			continue
+		}
+		for _, b := range banned {
+			if strings.Contains(c.column, b) {
+				t.Fatalf("%s.%s looks like a credential column", c.table, c.column)
+			}
 		}
 	}
 }
