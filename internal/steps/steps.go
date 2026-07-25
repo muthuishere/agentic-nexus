@@ -21,6 +21,7 @@ import (
 
 	"github.com/muthuishere/agentic-nexus/internal/discovery"
 	"github.com/muthuishere/agentic-nexus/internal/executor"
+	"github.com/muthuishere/agentic-nexus/internal/grounding"
 	"github.com/muthuishere/agentic-nexus/internal/workflow"
 )
 
@@ -87,7 +88,12 @@ func (r *Runner) runAgent(ctx context.Context, name string, in map[string]any) (
 	if err != nil {
 		return nil, err
 	}
-	out, err := r.Executor.Execute(ctx, entry, r.newRunID(), prompt, nil)
+	// A step may hand the agent the material it should reason over (a diff read
+	// by a file step, a page fetched by an http step). That material IS the
+	// evidence for this run, so the verifier checks the answer against it instead
+	// of reporting that nothing was retrieved.
+	req := executor.Request{Prompt: prompt, Evidence: evidenceFrom(in["evidence"])}
+	out, err := r.Executor.ExecuteRequest(ctx, entry, r.newRunID(), req, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -322,6 +328,43 @@ func withDepth(ctx context.Context, d int) context.Context {
 func depthFrom(ctx context.Context) int {
 	d, _ := ctx.Value(depthKey{}).(int)
 	return d
+}
+
+// evidenceFrom accepts a string, a list of strings, or a list of
+// {source, text} objects — whichever shape a previous step's output produced.
+func evidenceFrom(v any) []grounding.Passage {
+	switch t := v.(type) {
+	case nil:
+		return nil
+	case string:
+		if t == "" {
+			return nil
+		}
+		return []grounding.Passage{{Source: "step-input", Text: t}}
+	case []any:
+		var out []grounding.Passage
+		for _, item := range t {
+			switch e := item.(type) {
+			case string:
+				if e != "" {
+					out = append(out, grounding.Passage{Source: "step-input", Text: e})
+				}
+			case map[string]any:
+				text, _ := e["text"].(string)
+				if text == "" {
+					continue
+				}
+				source, _ := e["source"].(string)
+				if source == "" {
+					source = "step-input"
+				}
+				out = append(out, grounding.Passage{Source: source, Text: text})
+			}
+		}
+		return out
+	default:
+		return nil
+	}
 }
 
 func requireString(in map[string]any, key string) (string, error) {

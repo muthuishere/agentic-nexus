@@ -93,8 +93,10 @@ flow:
     with:
       prompt: |
         Review this diff for correctness and security. PR ${run.input.pr}
+        Quote the lines you rely on.
 
         ${steps.diff.output.text}
+      evidence: ["${steps.diff.output.text}"]   # what the verdict is measured against
     verify: annotate                 # unsupported claims are flagged, not hidden
 ```
 
@@ -105,9 +107,33 @@ reach — so the capability is granted explicitly (the runner needs a project ro
 rather than assumed. That is also why the CI job above writes the diff inside the
 checkout rather than to `/tmp`: a path outside the project is refused by design.
 
-`verify: annotate` is the part worth keeping: the reviewer's claims are checked
-against the evidence it actually retrieved, and unsupported ones are flagged in
-the output rather than silently published to a PR.
+### The `evidence:` input, and what the verdict actually means
+
+`evidence:` is the material the answer is checked against. Without it, a step that
+hands an agent a diff through the prompt leaves the run's evidence buffer empty,
+so the gate can only report `no-evidence` and annotates an otherwise good answer
+with a warning — which then gets posted to the PR. (That is not hypothetical: it
+is what a real end-to-end run of the recipe above did before `evidence:` existed.)
+
+**Then read the verdict for what it is.** The gate is deterministic and
+zero-cost: it checks whether each sentence's content words appear in a single
+supporting passage. That makes it an excellent tripwire for *extractive* answers
+and a poor judge of *paraphrase*. A reviewer that writes "the fix addresses the
+issue where the retry loop mistakenly re-charged the meter" about a diff saying
+"the retry loop re-charged the meter on 429" will be flagged `unsupported` —
+the claim is true, the wording is new. Verified against a live provider.
+
+So pick deliberately:
+
+| Situation | Setting |
+|---|---|
+| The agent should quote its source (support answers, doc Q&A, citation) | `verify: annotate` — and tell it to quote |
+| The agent is summarising or paraphrasing by design | `verify: off`, or accept that the flag means "not verbatim", not "wrong" |
+| A wrong answer must never be published | `verify: refuse` — an answer with no relevant evidence is replaced by a refusal |
+
+An LLM-as-judge scorer, which handles paraphrase, is M3. Until then the honest
+framing is: this gate tells you whether an answer is *grounded in the text*, not
+whether it is *correct*.
 
 ## Exit codes
 

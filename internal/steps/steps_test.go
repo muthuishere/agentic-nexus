@@ -268,3 +268,36 @@ func TestFileStep(t *testing.T) {
 		}
 	})
 }
+
+func TestEvidenceFromAcceptsEveryShapeAPriorStepProduces(t *testing.T) {
+	tests := []struct {
+		name  string
+		in    any
+		want  int
+		first string
+	}{
+		{"nil", nil, 0, ""},
+		{"empty string", "", 0, ""},
+		{"string", "a diff", 1, "step-input"},
+		{"list of strings", []any{"one", "", "two"}, 2, "step-input"},
+		{
+			name:  "list of source/text objects (an agent step's sources)",
+			in:    []any{map[string]any{"source": "faq.md", "text": "hello"}, map[string]any{"text": "no source"}},
+			want:  2,
+			first: "faq.md",
+		},
+		{"objects without text are skipped", []any{map[string]any{"source": "x"}}, 0, ""},
+		{"unsupported shape", 42, 0, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := evidenceFrom(tc.in)
+			if len(got) != tc.want {
+				t.Fatalf("got %d passages, want %d: %+v", len(got), tc.want, got)
+			}
+			if tc.want > 0 && got[0].Source != tc.first {
+				t.Fatalf("first source = %q, want %q", got[0].Source, tc.first)
+			}
+		})
+	}
+}

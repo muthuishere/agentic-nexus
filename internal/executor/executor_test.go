@@ -226,3 +226,60 @@ func TestConcurrentRunsIsolateEvidence(t *testing.T) {
 		t.Fatalf("evidence leaked across runs: %+v", out.Sources)
 	}
 }
+
+// TestCallerSuppliedEvidenceIsVerifiedAgainst is the fix for a defect a real
+// end-to-end run exposed: a workflow step that hands an agent the material to
+// reason over (a diff read from disk) left the evidence buffer empty, so the
+// gate could only answer "no-evidence" and annotated a good answer with a
+// warning — which would then be posted to a PR. Seeded evidence makes the gate
+// do the useful thing: check the answer against the material supplied.
+func TestCallerSuppliedEvidenceIsVerifiedAgainst(t *testing.T) {
+	const diff = "The retry loop re-charged the meter on 429."
+	tests := []struct {
+		name        string
+		answer      string
+		evidence    []grounding.Passage
+		wantVerdict string
+	}{
+		{
+			name:        "no evidence supplied leaves the old behaviour",
+			answer:      "The retry loop re-charged the meter on 429.",
+			wantVerdict: "no-evidence",
+		},
+		{
+			name:        "supported against supplied evidence",
+			answer:      "The retry loop re-charged the meter on 429.",
+			evidence:    []grounding.Passage{{Source: "step-input", Text: diff}},
+			wantVerdict: "supported",
+		},
+		{
+			name:        "unsupported claim still caught",
+			answer:      "The retry loop re-charged the meter on 429. It also deletes the audit log.",
+			evidence:    []grounding.Passage{{Source: "step-input", Text: diff}},
+			wantVerdict: "unsupported",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			e := setupAgent(t, "does: reviews\ngrounding:\n  docs: true\n  verify: annotate\n", "")
+			llm := &fakeLLM{finalAnswer: tc.answer}
+			srv := httptest.NewServer(llm.handler())
+			t.Cleanup(srv.Close)
+
+			x := newExecutor(t, srv.URL)
+			out, err := x.ExecuteRequest(context.Background(), e, NewRunID(),
+				Request{Prompt: "summarise the diff", Evidence: tc.evidence}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out.Verdict != tc.wantVerdict {
+				t.Fatalf("verdict = %q, want %q (answer %q)", out.Verdict, tc.wantVerdict, out.Answer)
+			}
+			// Supplied evidence must appear in the run's sources, so a reader can
+			// see what the verdict was measured against.
+			if len(tc.evidence) > 0 && len(out.Sources) == 0 {
+				t.Fatal("supplied evidence missing from the run record")
+			}
+		})
+	}
+}

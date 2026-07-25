@@ -67,7 +67,29 @@ func NewRunID() string {
 // turn with run-scoped grounding tools, applies the verifier gate, persists
 // the terminal row + score, and returns the outcome. sink (optional)
 // receives status/chunk events for streaming.
+// Request carries a run's inputs. Evidence is passage text supplied by the
+// CALLER rather than retrieved by the agent's own grounding tools — a workflow
+// step that already read the material (a diff, a report, a fetched page) and is
+// asking the agent to reason over it.
+//
+// Without this, such a run has an empty evidence buffer, so the verifier can
+// only answer "no evidence captured" and annotates a perfectly good answer with
+// a warning. Seeding the buffer makes the gate do the useful thing instead:
+// check the answer against the material it was actually given.
+type Request struct {
+	Prompt   string
+	Evidence []grounding.Passage
+}
+
+// Execute runs one turn with no caller-supplied evidence.
 func (x *Executor) Execute(ctx context.Context, entry *discovery.Entry, runID, prompt string, sink Sink) (RunOutcome, error) {
+	return x.ExecuteRequest(ctx, entry, runID, Request{Prompt: prompt}, sink)
+}
+
+// ExecuteRequest runs one turn end-to-end: per-run evidence-bound grounding
+// tools, the toolnexus turn, the deterministic verifier gate, and persistence.
+func (x *Executor) ExecuteRequest(ctx context.Context, entry *discovery.Entry, runID string, req Request, sink Sink) (RunOutcome, error) {
+	prompt := req.Prompt
 	emit := func(t, d string) {
 		if sink != nil {
 			sink(Event{Type: t, Data: d})
@@ -86,6 +108,11 @@ func (x *Executor) Execute(ctx context.Context, entry *discovery.Entry, runID, p
 	emit("status", "running")
 
 	ev := grounding.NewEvidence()
+	// Caller-supplied evidence counts exactly like retrieved evidence: it is what
+	// the answer will be checked against, and it appears in the run's sources.
+	if len(req.Evidence) > 0 {
+		ev.Add(req.Evidence...)
+	}
 	compiled, err := x.compileForRun(ctx, entry, ev)
 	if err != nil {
 		return x.finish(RunOutcome{RunID: runID, Agent: m.Name, Status: store.RunFailed, Answer: err.Error()}, started, emit)
