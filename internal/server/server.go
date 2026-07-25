@@ -224,6 +224,12 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/workflow-runs/{id}/stream", s.auth(authz.ScopeRead, false, http.HandlerFunc(s.streamWorkflowRun)))
 	mux.Handle("POST /api/workflow-runs/{id}/resume", s.auth(authz.ScopeRun, false, http.HandlerFunc(s.resumeWorkflowRun)))
 
+	// Cost ledger API (M2): the ops view's numbers. Read-scoped, tenant-scoped,
+	// and the `by/{dimension}` set is closed — see cost.go.
+	mux.Handle("GET /api/cost", s.auth(authz.ScopeRead, false, http.HandlerFunc(s.listCost)))
+	mux.Handle("GET /api/cost/by/{dimension}", s.auth(authz.ScopeRead, false, http.HandlerFunc(s.costByDimension)))
+	mux.Handle("GET /api/cost/budgets", s.auth(authz.ScopeRead, false, http.HandlerFunc(s.listBudgets)))
+
 	mux.Handle("GET /api/routes", s.auth(authz.ScopeRead, false, http.HandlerFunc(s.listRoutes)))
 
 	// Capability report (task 1.4): read-scoped like every other read route.

@@ -34,11 +34,13 @@ type Capabilities struct {
 // CapabilityFeatures is deliberately a flat set of booleans: the UI asks "may I
 // render this page?", nothing more.
 type CapabilityFeatures struct {
-	Agents       bool `json:"agents"`
-	Runs         bool `json:"runs"`
-	Streaming    bool `json:"streaming"`
-	Schedules    bool `json:"schedules"`
-	Workflows    bool `json:"workflows"`
+	Agents    bool `json:"agents"`
+	Runs      bool `json:"runs"`
+	Streaming bool `json:"streaming"`
+	Schedules bool `json:"schedules"`
+	Workflows bool `json:"workflows"`
+	// Cost is the cost-ledger read API (spend/tokens by dimension, budget burn).
+	Cost         bool `json:"cost"`
 	Hub          bool `json:"hub"`
 	Fleet        bool `json:"fleet"`
 	Gateway      bool `json:"gateway"`
@@ -70,6 +72,7 @@ func (s *Server) Capabilities() Capabilities {
 			Streaming:       s.Streams != nil,
 			Schedules:       s.Store != nil,
 			Workflows:       workflows,
+			Cost:            s.Store != nil,
 			Hub:             s.Hub != nil,
 			Fleet:           s.Hub != nil,
 			Gateway:         s.Gateway != nil,
@@ -112,6 +115,9 @@ func mountedRoutes(f CapabilityFeatures) []string {
 	}
 	if f.Workflows {
 		routes = append(routes, "/api/workflows", "/api/workflow-runs")
+	}
+	if f.Cost {
+		routes = append(routes, "/api/cost")
 	}
 	routes = append(routes, "/api/routes")
 	if f.Metrics {
