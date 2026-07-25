@@ -130,6 +130,42 @@ suspend/resume snapshots, boot recovery, streaming runs.
 **What we deliberately skip** until real demand: time-travel, the evented/distributed
 engine (Temporal-shaped complexity; our wedge is simplicity + run-anywhere).
 
+## Where we stand — 2026-07-26
+
+**M0 (grounded kernel) and M1 (durable + enterprise core) are built, green and
+pushed.** Working today, verified against a real provider, not just specced:
+
+- **Agents are folders.** Discovery + hot reload, strict `agent.yaml`, skills,
+  soul, docs; a name collision between two folders is reported and isolated.
+- **Grounded answers with a deterministic verdict.** citenexus gate at the Run
+  boundary, zero model calls, `supported`/`unsupported`/`no-evidence`/`refused`.
+  Callers (workflow steps) can supply the evidence to check against.
+- **Workflows are files** — `workflow.yaml` and `workflow.js` compile to one
+  graph on one durable engine: crash-resume, suspend/resume by event, parallel /
+  branch / foreach, retry-continue-fail policies, per-step verification, and step
+  kinds agent / tool / http / file / sub-workflow.
+- **Server**: REST + resumable SSE (heartbeats, `retry:`, spec-correct framing),
+  runs history, schedules, workflow API, folder-declared `/x/…` routes with
+  token / HMAC-webhook / rate-limited-public auth, A2A+MCP passthrough,
+  request-context DI, `/metrics`.
+- **Hub**: enrollment with per-node tokens, read-side liveness, run ingest, fleet
+  single pane; **LLM gateway** with server-side keys, model allowlists, terminal
+  (non-retryable) budget denials, fallback chains, response cache, and an audit +
+  cost row per call.
+- **Store**: SQLite by default, Postgres behind the same seam, one conformance
+  suite over both.
+- **Self-extension**: `manage:`-gated tools that validate before applying and
+  git-commit each mutation with its run id.
+- **CLI**: `init / run / workflow / dev / serve / join / fleet / version`, flags
+  accepted anywhere, exit codes as the CI contract.
+
+**Not working yet, stated plainly:** live traces. `internal/obs` is complete and
+tested, but toolnexus exposes no `Hooks`/`OnMetric` on `agents.Options`, so no
+run emits a span. That is an owner-gated upstream change (M1 task 5.5).
+
+Next: **M2** — the React dashboard in every binary, the TS client SDK,
+notifications. Then M3 (evals/judge, vector, deployers) and M4 (the parity tail).
+
 ## Full Mastra feature checklist — addressed vs not (honest)
 
 Status: ✅ addressed (with where) · 🟡 partial · ❌ **not addressed yet** · ✋ deliberate skip.
@@ -160,7 +196,7 @@ Source: full Mastra source exploration (config surface + packages), 2026-07-23.
 | Server: resumable streams (server cache) | ✅ | committed M2 (dashboard reconnects) |
 | Auth: provider interface | ✅ | 0001 §3; 0002 makes it required |
 | Auth: provider zoo (clerk/auth0/…) | ✋ | interface + OIDC generic later |
-| Auth: RBAC / fine-grained permissions (EE) | ✅ | committed M1 with hub (token scopes + per-agent ACLs) — ours ships open, not enterprise-edition |
+| Auth: RBAC / fine-grained permissions (EE) | ✅ | **shipped** M1 with hub (token scopes + per-agent ACLs) — ours ships open, not enterprise-edition |
 | Studio/playground UI | ✅ | 0001 §8 dashboard (M2) |
 | Traces/logs/metrics UI pages | ✅ | dashboard over OTel + runs (M2/M1) |
 | Datasets & experiments (evals UI) | 🟡 | M3 evals planned; dataset management not specced |
@@ -172,8 +208,8 @@ Source: full Mastra source exploration (config surface + packages), 2026-07-23.
 | CLI: `db` / `worker` / `scorers` subcommands | ✅ | committed M2 (migrations automatic; `--worker` node profile; scorers via evals CLI M3) |
 | Client SDKs (`client-js`, React hooks, ai-sdk compat) | ✅ | committed M2 — the dashboard's TS client, published. A2A/MCP/HTTP cover non-JS |
 | Processors (input/output/error guardrail pipeline) | 🟡 | hooks exist (4, toolnexus); manifest-level `processors:` pipeline not specced — worth adding (PII/guardrails per agent in yaml) |
-| DynamicArgument (per-request resolution of any field) | ✅ | committed M1 — request-context DI for multi-tenant hub agents |
-| Model fallback lists + string model ids via gateway | ✅ | committed M1 — at the hub gateway (routing, ids, fallback chains, caching) |
+| DynamicArgument (per-request resolution of any field) | ✅ | **shipped** M1 — request-context DI for multi-tenant hub agents |
+| Model fallback lists + string model ids via gateway | ✅ | **shipped** M1 — at the hub gateway (routing, ids, fallback chains, caching) |
 | Request-context page / prompt-blocks / CMS / templates | ✅ | committed M3 with the evals/dashboard wave |
 | Events (topic→handler map) | 🟡 | on-event triggers via webhooks (0001 §7); no internal event bus — deliberate for now |
 | Notifications | ✅ | committed M2 — messenger adapter (family product) |
@@ -182,7 +218,7 @@ Source: full Mastra source exploration (config surface + packages), 2026-07-23.
 | Channels (Slack/Discord providers) | ✅ | committed M4 — via messenger, surfaced in dashboard |
 | Integrations package zoo | ✅ | delivered differently TODAY — MCP servers are the integration story |
 | `workspace` (files/skills/code exec) | ✅ | toolnexus builtins (bash/read/write/edit/grep/glob) + skills |
-| Caching of LLM calls / server cache config | ✅ | committed M1 — at the hub gateway |
+| Caching of LLM calls / server cache config | ✅ | **shipped** M1 — at the hub gateway |
 | Schema-compat layer (zod quirks per provider) | 🟡 | manifest JSON-schema for tool args; provider quirk shimming lives in toolnexus |
 
 **Full-parity commitment (owner directive 2026-07-23):** every row above is owned by a
