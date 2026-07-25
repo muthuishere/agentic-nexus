@@ -135,6 +135,8 @@ func (a *App) serve(ctx context.Context, args []string, dev bool) error {
 		Engine:      engine,
 		Steps:       runner,
 		Metrics:     obs.NewMetrics(),
+		Dashboard:   cfg.DashboardEnabled(dev),
+		Version:     a.version(),
 		Logf:        a.logf,
 	}
 
@@ -182,6 +184,9 @@ func (a *App) serve(ctx context.Context, args []string, dev bool) error {
 	}
 	go p.sched.Loop(ctx, a.tickInterval())
 
+	if srv.Dashboard {
+		a.logf("dashboard: enabled")
+	}
 	a.logf("%s: %d agent(s) discovered [%s]", name, len(p.registry.Agents()), strings.Join(agentNames(p.registry.Agents()), " "))
 
 	// Bind first so the caller (and tests) can learn the real port.

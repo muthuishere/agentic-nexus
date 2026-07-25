@@ -404,3 +404,48 @@ func TestNotificationsOffByDefault(t *testing.T) {
 		t.Fatalf("nothing should be announced when nothing is configured: %q", out.String())
 	}
 }
+
+func TestDashboardOnInDevOffInServeUnlessConfigured(t *testing.T) {
+	// Defaults: a local UI is the point of dev; exposing one publicly should be
+	// a deliberate act.
+	if got := (Config{}).DashboardEnabled(true); !got {
+		t.Fatal("dev should default to dashboard on")
+	}
+	if got := (Config{}).DashboardEnabled(false); got {
+		t.Fatal("serve should default to dashboard off")
+	}
+	on, off := true, false
+	if got := (Config{Dashboard: &off}).DashboardEnabled(true); got {
+		t.Fatal("explicit false must win in dev")
+	}
+	if got := (Config{Dashboard: &on}).DashboardEnabled(false); !got {
+		t.Fatal("explicit true must win in serve")
+	}
+}
+
+func TestDevServesTheDashboardShell(t *testing.T) {
+	llm := fakeLLMServer(t, "hi")
+	a, _, _ := newApp(t)
+	scaffold(t, a, llm)
+	addr, stop := startServer(t, a, "dev", "--port", "0")
+	defer stop()
+
+	code, body := get(t, "http://"+addr+"/", "")
+	if code != http.StatusOK {
+		t.Fatalf("dashboard shell: %d", code)
+	}
+	if !strings.Contains(strings.ToLower(body), "<html") {
+		t.Fatalf("expected an HTML shell, got %q", body[:min(len(body), 120)])
+	}
+	// The shell must not swallow API paths.
+	if code, _ := get(t, "http://"+addr+"/api/nope", ""); code != http.StatusNotFound {
+		t.Fatalf("a mistyped API path must 404 as an API path, got %d", code)
+	}
+}
+
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}

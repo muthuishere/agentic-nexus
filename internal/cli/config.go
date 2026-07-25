@@ -145,6 +145,10 @@ type Config struct {
 	EnrollSecrets []EnrollSecretConfig `yaml:"enroll_secrets"`
 	// Gateway configures the LLM gateway (hub mode's reason for existing).
 	Gateway GatewayConfig `yaml:"gateway"`
+	// Dashboard serves the embedded UI. Nil means "on for dev, off for serve":
+	// a local UI is the point of dev, while exposing one publicly is a decision
+	// an operator should make on purpose.
+	Dashboard *bool `yaml:"dashboard"`
 	// Notify routes platform events (failed run, budget breach, workflow
 	// awaiting approval) to a human. Absent ⇒ nothing is sent and no run
 	// behaves differently.
@@ -267,6 +271,15 @@ func (c Config) TokenStore() (st *authz.Store, skipped []string) {
 	return st, skipped
 }
 
+// DashboardEnabled resolves the dashboard setting for a mode: on by default in
+// dev, off by default in serve, and explicit configuration wins either way.
+func (c Config) DashboardEnabled(dev bool) bool {
+	if c.Dashboard != nil {
+		return *c.Dashboard
+	}
+	return dev
+}
+
 // GatewayPolicies resolves the gateway policies declared alongside the tokens.
 // Tokens whose variable is unset are skipped (the same rule TokenStore uses);
 // tokens with no `models:` grant no gateway access and are reported.
@@ -344,6 +357,10 @@ func Resolve(dir string, ov Overrides) (Config, error) {
 	}
 	if v := os.Getenv("NEXUS_GATEWAY"); v != "" {
 		cfg.Gateway.Enabled = v == "1" || strings.EqualFold(v, "true")
+	}
+	if v := os.Getenv("NEXUS_DASHBOARD"); v != "" {
+		on := v == "1" || strings.EqualFold(v, "true")
+		cfg.Dashboard = &on
 	}
 	if v := os.Getenv("NEXUS_API_KEY_ENV"); v != "" {
 		cfg.Provider.APIKeyEnv = v
@@ -461,6 +478,9 @@ func mergeFile(dst *Config, file Config) {
 	// none, because it would deliver some kinds and silently drop others.
 	if file.Notify.Messenger != nil || len(file.Notify.Subscriptions) > 0 {
 		dst.Notify = file.Notify
+	}
+	if file.Dashboard != nil {
+		dst.Dashboard = file.Dashboard
 	}
 	if file.Gateway.Anthropic != "" {
 		dst.Gateway.Anthropic = file.Gateway.Anthropic
