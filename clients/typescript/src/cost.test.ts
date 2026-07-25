@@ -283,6 +283,73 @@ describe("agents.create / agents.update", () => {
   });
 });
 
+describe("agents.manifest", () => {
+  // A manifest carrying exactly what a parsed summary throws away: a comment, and
+  // the three keys `GET /api/agents/{name}` does not report.
+  const raw = [
+    "# owned by the platform team — do not retitle",
+    "managed: ui",
+    "does: helps people",
+    "tools:",
+    "  cron: true",
+    "manage: [wiki]",
+    "api:",
+    "  - path: /ask",
+    "    agent: helper",
+    "    auth: token",
+    "",
+  ].join("\n");
+
+  it("returns the file byte for byte", async () => {
+    const { calls, fetchImpl } = stub({
+      "GET /api/agents/helper/manifest": () =>
+        json({ name: "helper", path: "helper/agent.yaml", manifest: raw, editable: true, managed: "ui" }),
+    });
+    const res = await client(fetchImpl).agents.manifest("helper");
+    expect(calls[0]!.url).toBe("http://nexus.test/api/agents/helper/manifest");
+    // Byte-for-byte is the whole point: anything the parsed summary drops has to
+    // survive a round-trip, or a PUT silently deletes it.
+    expect(res.manifest).toBe(raw);
+    expect(res.manifest).toContain("# owned by the platform team");
+    expect(res.manifest).toContain("tools:");
+    expect(res.manifest).toContain("manage: [wiki]");
+    expect(res.manifest).toContain("api:");
+    expect(res.editable).toBe(true);
+  });
+
+  it("round-trips unchanged through update", async () => {
+    const { calls, fetchImpl } = stub({
+      "GET /api/agents/helper/manifest": () =>
+        json({ name: "helper", path: "helper/agent.yaml", manifest: raw, editable: true, managed: "ui" }),
+      "PUT /api/agents/helper": () => json({ name: "helper", unchanged: true, diff: "", discovered: true }),
+    });
+    const c = client(fetchImpl);
+    const { manifest } = await c.agents.manifest("helper");
+    const res = await c.agents.update("helper", { manifest });
+    // Reading then writing the same bytes is a no-op, which is the proof that the
+    // read is lossless: any dropped key would show up here as a real diff.
+    expect(JSON.parse(calls[1]!.body!).manifest).toBe(raw);
+    expect(res.unchanged).toBe(true);
+  });
+
+  it("reports an empty managed for a folder that declares none", async () => {
+    const { fetchImpl } = stub({
+      "GET /api/agents/plain/manifest": () =>
+        json({ name: "plain", path: "plain/agent.yaml", manifest: "does: x\n", editable: true, managed: "" }),
+    });
+    const res = await client(fetchImpl).agents.manifest("plain");
+    expect(res.managed).toBe("");
+    expect(res.editable).toBe(true);
+  });
+
+  it("raises unknown_agent for a folder that is not there", async () => {
+    const { fetchImpl } = stub({});
+    await expect(client(fetchImpl).agents.manifest("ghost")).rejects.toMatchObject({
+      reason: NexusReason.UnknownAgent,
+    });
+  });
+});
+
 describe("isEditable", () => {
   it("reads the server's flag and never re-derives it from managed", () => {
     expect(isEditable({ editable: true })).toBe(true);

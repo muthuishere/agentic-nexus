@@ -18,6 +18,7 @@ import { streamSSE, type FetchLike, type StreamOptions, type StreamResult } from
 import type {
   AgentCreateRequest,
   AgentDetail,
+  AgentManifest,
   AgentListResponse,
   AgentSummary,
   AgentUpdateRequest,
@@ -225,6 +226,17 @@ export class NexusClient {
      */
     run: (name: string, body: { prompt: string } & Record<string, unknown>, opts: StreamOptions = {}) =>
       this.startRunStream(`/api/agents/${encodeURIComponent(name)}/runs`, body, opts),
+
+    /**
+     * `GET /api/agents/{name}/manifest` — the raw agent.yaml text.
+     *
+     * Read this before a `PUT`. Because `PUT` replaces the whole file, an editor
+     * that rebuilds the manifest from `get()`'s parsed summary deletes every key
+     * the summary does not carry (`tools:`, `manage:`, `api:`, comments). Starting
+     * from these bytes makes an edit a true round-trip.
+     */
+    manifest: (name: string, opts: RequestOptions = {}): Promise<AgentManifest> =>
+      this.request<AgentManifest>("GET", `/api/agents/${encodeURIComponent(name)}/manifest`, undefined, opts),
 
     /**
      * `POST /api/agents` — writes a NEW agent folder on disk (write scope).

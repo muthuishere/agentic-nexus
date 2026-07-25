@@ -54,7 +54,7 @@ console.log(flaggedClaims(scores));
 | --- | --- | --- |
 | — | `health()` | `GET /healthz` |
 | — | `capabilities()` | `GET /api/capabilities` (`{}` on 404) |
-| `agents` | `list`, `get`, `run`, `create`, `update` | `GET`/`POST /api/agents`, `GET`/`PUT /api/agents/{name}`, `POST /api/agents/{name}/runs` |
+| `agents` | `list`, `get`, `manifest`, `run`, `create`, `update` | `GET`/`POST /api/agents`, `GET`/`PUT /api/agents/{name}`, `GET /api/agents/{name}/manifest`, `POST /api/agents/{name}/runs` |
 | `runs` | `list`, `get`, `stream` | `GET /api/runs`, `GET /api/runs/{id}`, `GET /api/runs/{id}/stream` |
 | `workflows` | `list`, `get`, `run` | `GET /api/workflows`, `GET /api/workflows/{name}`, `POST /api/workflows/{name}/runs` |
 | `workflowRuns` | `list`, `get`, `stream`, `resume` | `GET/POST /api/workflow-runs…` |
@@ -79,8 +79,21 @@ present, so never substitute an estimate.
 
 ### Writing agent folders
 
-`agents.create` / `agents.update` write `agent.yaml` on disk. Three behaviours worth
-knowing:
+`agents.create` / `agents.update` write `agent.yaml` on disk.
+
+**Read `agents.manifest(name)` before an update.** `PUT` replaces the whole file, and
+that route returns it byte for byte — comments, `tools:`, `manage:`, `api:`, all of
+it. Rebuilding the manifest from `agents.get()`'s parsed summary instead silently
+deletes every key the summary does not carry:
+
+```ts
+const { manifest, editable } = await nexus.agents.manifest("helper");
+if (editable) {
+  await nexus.agents.update("helper", { manifest: manifest.replace("maxTurns: 7", "maxTurns: 12") });
+}
+```
+
+Three further behaviours worth knowing:
 
 - include `managed: ui` in the manifest yourself — the server does not inject it,
   because injecting a key would make the returned diff describe something you never

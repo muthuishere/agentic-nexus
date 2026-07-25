@@ -524,6 +524,27 @@ export interface BudgetsResponse {
 
 // ---- agent folder writes ----
 
+/**
+ * `GET /api/agents/{name}/manifest` — the agent.yaml file, BYTE FOR BYTE.
+ *
+ * This is what an edit must start from. The route reads the file rather than
+ * re-serialising the parsed manifest, which matters twice over: re-serialising is
+ * the lossy path the route exists to avoid, and reading the bytes means the text is
+ * available even when the folder's current content does not compile — precisely
+ * when someone needs to fix it.
+ */
+export interface AgentManifest {
+  name: string;
+  /** The manifest's path, relative to the agents tree. */
+  path: string;
+  /** The full file text: comments, `tools:`, `manage:`, `api:` — everything. */
+  manifest: string;
+  /** Whether the folder may be rewritten through the API. */
+  editable: boolean;
+  /** The ownership label; "" when `managed:` is not declared. */
+  managed: Managed | "";
+}
+
 /** Body of `POST /api/agents`. */
 export interface AgentCreateRequest {
   name: string;
