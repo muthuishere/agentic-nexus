@@ -60,14 +60,14 @@ wire them into the server and CLI and land last.
 
 ## 4. Hub + enrollment (internal/hub)
 
-- [ ] 4.1 `POST /enroll`: replace-set roster, idempotent, doubles as heartbeat,
+- [x] 4.1 `POST /enroll`: replace-set roster, idempotent, doubles as heartbeat,
       mints a per-node token on first use (S3 ported).
-- [ ] 4.2 `POST /heartbeat` + read-side liveness (injected clock, no sweeper).
-- [ ] 4.3 `POST /runs` ingest: opaque receipts keyed by agent name so they
+- [x] 4.2 `POST /heartbeat` + read-side liveness (injected clock, no sweeper).
+- [x] 4.3 `POST /runs` ingest: opaque receipts keyed by agent name so they
       survive roster replacement.
-- [ ] 4.4 `GET /fleet`: single-pane JSON (nodes, agents, liveness, recent runs),
+- [x] 4.4 `GET /fleet`: single-pane JSON (nodes, agents, liveness, recent runs),
       tenant-scoped — cross-tenant reads 404, never 403.
-- [ ] 4.5 Node side: `join` writes hub config + per-node token; report loop
+- [x] 4.5 Node side: `join` writes hub config + per-node token; report loop
       degrades gracefully when the hub is down (agents keep running).
 
 ## 5. Observability (internal/obs)
