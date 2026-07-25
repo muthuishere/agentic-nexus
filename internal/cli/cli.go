@@ -38,6 +38,7 @@ const usage = `agentic-nexus — grounded agent platform
 Usage:
   agentic-nexus init [dir]              scaffold a project (nexus.yaml + example agent)
   agentic-nexus run <agent> <prompt>    execute one turn; --json for the full record
+  agentic-nexus cost [by DIM]           metered spend; DIM = tenant|token|agent|model|node
   agentic-nexus workflow list           list the project's workflows
   agentic-nexus workflow run <name>     run a workflow durably; --json, --resume, --input
   agentic-nexus agents [name]           list the discovered agents, or show one; --json
@@ -115,6 +116,8 @@ func (a *App) Main(ctx context.Context, args []string) int {
 		err = a.initProject(rest)
 	case "run":
 		err = a.runOnce(ctx, rest)
+	case "cost":
+		err = a.costCmd(ctx, rest)
 	case "workflow", "wf":
 		err = a.workflowCmd(ctx, rest)
 	case "agents":
