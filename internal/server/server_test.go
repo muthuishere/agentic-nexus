@@ -9,10 +9,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/muthuishere/agentic-nexus/internal/authz"
 	"github.com/muthuishere/agentic-nexus/internal/discovery"
 	"github.com/muthuishere/agentic-nexus/internal/executor"
+	"github.com/muthuishere/agentic-nexus/internal/grounding"
 	"github.com/muthuishere/agentic-nexus/internal/hub"
 	"github.com/muthuishere/agentic-nexus/internal/runtime"
 	"github.com/muthuishere/agentic-nexus/internal/store"
@@ -496,5 +498,109 @@ func TestHubModeMountsEnrollmentAndFleetRoutes(t *testing.T) {
 	// A fleet read with no platform token is still refused.
 	if w := do(t, s, "GET", "/fleet", "", ""); w.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated fleet read: want 401, got %d", w.Code)
+	}
+}
+
+// ---- M2: run detail carries the evidence the verdict was measured against ----
+
+func TestRunDetailReturnsRetrievedPassages(t *testing.T) {
+	s := newTestServer(t)
+	started := time.Date(2026, 7, 25, 9, 0, 0, 0, time.UTC)
+	if err := s.Store.CreateRun(store.Run{
+		ID: "run-ev", Agent: "helper", Prompt: "reset?", Status: store.RunRunning, StartedAt: started,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Store.FinishRun("run-ev", store.RunSucceeded, "answer", 12, 2, "unsupported", started.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Store.SaveScore(store.Score{
+		RunID: "run-ev", Agent: "helper", Scorer: "grounded-gate", Value: 0,
+		Verdict: "unsupported", Reason: "claim: unicorns", CreatedAt: started,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Store.SaveRunSources("run-ev", []store.RunSource{
+		{Source: "docs/faq.md#L2", Text: "Open Settings and click Reset Password."},
+		{Source: "docs/faq.md#L9", Text: "Support answers within one business day."},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	w := do(t, s, "GET", "/api/runs/run-ev", "", "t-admin")
+	if w.Code != http.StatusOK {
+		t.Fatalf("run detail: %d %s", w.Code, w.Body.String())
+	}
+	body := decode(t, w)
+	sources, _ := body["sources"].([]any)
+	if len(sources) != 2 {
+		t.Fatalf("want 2 passages, got %v", body["sources"])
+	}
+	first, _ := sources[0].(map[string]any)
+	if first["source"] != "docs/faq.md#L2" || first["text"] != "Open Settings and click Reset Password." {
+		t.Fatalf("passage: %v", first)
+	}
+	if body["sources_dropped"] != float64(0) {
+		t.Fatalf("sources_dropped: %v", body["sources_dropped"])
+	}
+	// The verdict and its scores are still there — the passages are additive.
+	if run, _ := body["run"].(map[string]any); run["verdict"] != "unsupported" {
+		t.Fatalf("run row: %v", body["run"])
+	}
+	if scores, _ := body["scores"].([]any); len(scores) != 1 {
+		t.Fatalf("scores: %v", body["scores"])
+	}
+}
+
+func TestRunDetailWithNoPassagesReturnsEmptyList(t *testing.T) {
+	s := newTestServer(t)
+	w := do(t, s, "POST", "/api/agents/helper/runs", `{"prompt":"hi"}`, "t-admin")
+	runID := w.Header().Get("X-Run-ID")
+	if runID == "" {
+		t.Fatalf("no run id: %d %s", w.Code, w.Body.String())
+	}
+	body := decode(t, do(t, s, "GET", "/api/runs/"+runID, "", "t-admin"))
+	sources, ok := body["sources"].([]any)
+	if !ok || len(sources) != 0 {
+		t.Fatalf("an ungrounded run must report [] passages, got %v", body["sources"])
+	}
+}
+
+// TestRunDetailPassagesSurviveTheStream proves the whole point of the partition:
+// the passages are readable AFTER the live stream has closed.
+func TestRunDetailPassagesSurviveTheStream(t *testing.T) {
+	s := newTestServer(t)
+	root := t.TempDir()
+	dir := filepath.Join(root, "grounded")
+	if err := os.MkdirAll(filepath.Join(dir, "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "agent.yaml"), []byte("does: answers from docs\ngrounding:\n  docs: true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "docs", "faq.md"), []byte("Short answer. lives in the manual.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reg := discovery.NewRegistry(root, nil)
+	if _, _, _, err := reg.Scan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	e, ok := reg.Get("grounded")
+	if !ok {
+		t.Fatalf("agent not discovered: %+v", reg.Errors())
+	}
+	// Seed the evidence buffer through the caller-supplied evidence path, which is
+	// the same buffer retrieval writes into.
+	out, err := s.Executor.ExecuteRequest(context.Background(), e, executor.NewRunID(), executor.Request{
+		Prompt:   "what is the answer?",
+		Evidence: []grounding.Passage{{Source: "docs/faq.md", Text: "Short answer. lives in the manual."}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := decode(t, do(t, s, "GET", "/api/runs/"+out.RunID, "", "t-admin"))
+	sources, _ := body["sources"].([]any)
+	if len(sources) != 1 {
+		t.Fatalf("passages did not survive the run: %v", body)
 	}
 }

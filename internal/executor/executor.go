@@ -145,6 +145,16 @@ func (x *Executor) ExecuteRequest(ctx context.Context, entry *discovery.Entry, r
 	outcome.Verdict = gate.Verdict
 	outcome.Sources = ev.Passages()
 
+	// Persist the evidence WITH the run (M2). Without this the passages exist
+	// only on the live SSE `done` event, so a verdict — an `unsupported` one above
+	// all — cannot be inspected once the stream closes. The store applies the size
+	// caps; nothing here decides how much text is reasonable.
+	if x.Store != nil && len(outcome.Sources) > 0 {
+		if err := x.Store.SaveRunSources(runID, runSources(outcome.Sources)); err != nil {
+			return RunOutcome{}, fmt.Errorf("record run sources: %w", err)
+		}
+	}
+
 	if x.Store != nil && m.Grounding.Verify != manifest.VerifyOff {
 		if err := x.Store.SaveScore(store.Score{
 			RunID: runID, Agent: m.Name, Scorer: grounding.ScorerName,
@@ -156,6 +166,17 @@ func (x *Executor) ExecuteRequest(ctx context.Context, entry *discovery.Entry, r
 	}
 	emit("chunk", gate.Answer)
 	return x.finish(outcome, started, emit)
+}
+
+// runSources converts captured passages into the store's persistence shape. The
+// store deliberately does not import grounding (data vs retrieval), so the
+// conversion lives here, at the one place both packages meet.
+func runSources(ps []grounding.Passage) []store.RunSource {
+	out := make([]store.RunSource, 0, len(ps))
+	for _, p := range ps {
+		out = append(out, store.RunSource{Source: p.Source, Text: p.Text})
+	}
+	return out
 }
 
 // finish persists the terminal row and emits the final status.

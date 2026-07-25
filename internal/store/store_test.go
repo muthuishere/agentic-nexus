@@ -127,6 +127,7 @@ func conformanceCases() []storeCase {
 	all = append(all, gatewayCases()...)
 	all = append(all, fleetCases()...)
 	all = append(all, costCases()...)
+	all = append(all, sourcesCases()...)
 	return all
 }
 

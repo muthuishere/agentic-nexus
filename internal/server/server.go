@@ -429,7 +429,18 @@ func (s *Server) getRun(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"run": run, "scores": scores})
+	// The evidence the verdict was measured against (M2). A verdict without its
+	// passages is an assertion; with them it is inspectable — which is the whole
+	// point of an `unsupported` answer.
+	sources, err := s.Store.RunSources(run.ID)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"run": run, "scores": scores,
+		"sources": sources.Sources, "sources_dropped": sources.Dropped,
+	})
 }
 
 func (s *Server) streamRun(w http.ResponseWriter, r *http.Request) {

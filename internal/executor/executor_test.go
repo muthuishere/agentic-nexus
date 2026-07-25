@@ -324,3 +324,87 @@ func TestFailedRunNotifies(t *testing.T) {
 		t.Fatalf("a successful run must not notify: %+v", quiet)
 	}
 }
+
+// ---- M2: retrieved passages are persisted with the run ----
+
+// TestRunSourcesArePersisted is the fix for the M2 gap: the passages a verdict
+// was measured against used to exist only on the live SSE `done` event, so an
+// `unsupported` verdict became uninspectable the moment the stream closed.
+func TestRunSourcesArePersisted(t *testing.T) {
+	doc := "To reset your password, open Settings and click Reset Password."
+	e := setupAgent(t, "does: helps\ngrounding:\n  docs: true\n", doc)
+	llm := &fakeLLM{finalAnswer: "Open Settings and click Reset Password. Also unicorns notify legal.", toolFirst: true}
+	srv := httptest.NewServer(llm.handler())
+	t.Cleanup(srv.Close)
+
+	x := newExecutor(t, srv.URL)
+	out, err := x.Execute(context.Background(), e, NewRunID(), "reset?", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Verdict != "unsupported" {
+		t.Fatalf("expected an unsupported verdict to inspect: %+v", out)
+	}
+	if len(out.Sources) == 0 {
+		t.Fatal("no evidence captured on the outcome")
+	}
+	stored, err := x.Store.RunSources(out.RunID)
+	if err != nil {
+		t.Fatalf("read persisted sources: %v", err)
+	}
+	if len(stored.Sources) != len(out.Sources) {
+		t.Fatalf("persisted %d passages, the outcome carried %d", len(stored.Sources), len(out.Sources))
+	}
+	for i, p := range stored.Sources {
+		if p.Source != out.Sources[i].Source || p.Text != out.Sources[i].Text {
+			t.Fatalf("passage %d: persisted %+v, outcome %+v", i, p, out.Sources[i])
+		}
+	}
+}
+
+// TestCallerSuppliedEvidenceIsPersisted: evidence handed in by a workflow step
+// counts exactly like retrieved evidence, including on disk.
+func TestCallerSuppliedEvidenceIsPersisted(t *testing.T) {
+	e := setupAgent(t, "does: reviews\ngrounding:\n  verify: annotate\n", "")
+	llm := &fakeLLM{finalAnswer: "The diff renames one function."}
+	srv := httptest.NewServer(llm.handler())
+	t.Cleanup(srv.Close)
+
+	x := newExecutor(t, srv.URL)
+	out, err := x.ExecuteRequest(context.Background(), e, NewRunID(), Request{
+		Prompt:   "summarise the diff",
+		Evidence: []grounding.Passage{{Source: "diff", Text: "The diff renames one function."}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := x.Store.RunSources(out.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.Sources) != 1 || stored.Sources[0].Source != "diff" {
+		t.Fatalf("caller evidence not persisted: %+v", stored)
+	}
+}
+
+// TestRunWithNoEvidenceStoresNoSources: an ungrounded run writes no evidence row
+// at all, and reading it back is empty rather than an error.
+func TestRunWithNoEvidenceStoresNoSources(t *testing.T) {
+	e := setupAgent(t, "does: helps\n", "")
+	llm := &fakeLLM{finalAnswer: "Free-form answer."}
+	srv := httptest.NewServer(llm.handler())
+	t.Cleanup(srv.Close)
+
+	x := newExecutor(t, srv.URL)
+	out, err := x.Execute(context.Background(), e, NewRunID(), "hi", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := x.Store.RunSources(out.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.Sources) != 0 {
+		t.Fatalf("ungrounded run persisted evidence: %+v", stored)
+	}
+}
