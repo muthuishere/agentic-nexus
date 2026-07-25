@@ -39,6 +39,12 @@ func (a *App) serve(ctx context.Context, args []string, dev bool) error {
 		return err
 	}
 
+	// --worker short-circuits before anything is built that could listen: the
+	// worker profile is a different program, not a server with its routes off.
+	if cfg.Worker {
+		return a.runWorker(ctx, cfg)
+	}
+
 	p, err := a.open(ctx, cfg)
 	if err != nil {
 		return err
@@ -158,7 +164,7 @@ func (a *App) serve(ctx context.Context, args []string, dev bool) error {
 		}
 		go p.registry.Watch(ctx, watchInterval)
 	}
-	go p.sched.Loop(ctx, tickInterval)
+	go p.sched.Loop(ctx, a.tickInterval())
 
 	a.logf("%s: %d agent(s) discovered [%s]", name, len(p.registry.Agents()), strings.Join(agentNames(p.registry.Agents()), " "))
 

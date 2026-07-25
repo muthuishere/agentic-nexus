@@ -43,11 +43,11 @@ working with no npm installed** — that is a test, not an aspiration.
 
 ## 4. CLI completion (internal/cli)
 
-- [ ] 4.1 `agents` verb: list/show with --json.
-- [ ] 4.2 `runs` verb: list/show with filters + --json.
-- [ ] 4.3 `logs` verb: tail run events (SSE client over the API).
-- [ ] 4.4 `db migrate` / `db status`.
-- [ ] 4.5 `--worker` profile: scheduler + hub reporting, no HTTP listener.
+- [x] 4.1 `agents` verb: list/show with --json.
+- [x] 4.2 `runs` verb: list/show with filters + --json.
+- [x] 4.3 `logs` verb: tail run events (SSE client over the API).
+- [x] 4.4 `db migrate` / `db status`.
+- [x] 4.5 `--worker` profile: scheduler + hub reporting, no HTTP listener.
 
 ## 5. Notifications (internal/notify)
 

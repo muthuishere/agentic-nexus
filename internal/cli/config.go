@@ -120,14 +120,21 @@ type GatewayConfig struct {
 
 // Config is the resolved platform configuration.
 type Config struct {
-	Agents    string        `yaml:"agents"`
-	Workflows string        `yaml:"workflows"`
-	DB        string        `yaml:"db"`
-	Host      string        `yaml:"host"`
-	Port      int           `yaml:"port"`
-	Provider  Provider      `yaml:"provider"`
-	Hub       HubConfig     `yaml:"hub"`
-	Tokens    []TokenConfig `yaml:"tokens"`
+	Agents    string `yaml:"agents"`
+	Workflows string `yaml:"workflows"`
+	DB        string `yaml:"db"`
+	Host      string `yaml:"host"`
+	Port      int    `yaml:"port"`
+	// APIURL is the platform API base URL the CLIENT verbs talk to (`logs`).
+	// Empty means "the address this project would serve on", which is right for
+	// a laptop and wrong for a remote node — hence the explicit key.
+	APIURL string `yaml:"api_url"`
+	// Worker makes `serve`/`dev` run the scheduler and hub reporting with NO
+	// HTTP listener bound (M2 task 4.5).
+	Worker   bool          `yaml:"worker"`
+	Provider Provider      `yaml:"provider"`
+	Hub      HubConfig     `yaml:"hub"`
+	Tokens   []TokenConfig `yaml:"tokens"`
 
 	// HubMode makes THIS server the hub: enrollment, ingest and fleet routes.
 	// (Config.Hub above is the node-side "which hub do I join" setting — the two
@@ -165,11 +172,14 @@ func Defaults() Config {
 
 // Overrides carries command-line flag values; only set fields win.
 type Overrides struct {
-	Agents       string
-	DB           string
-	Host         string
-	BaseURL      string
-	Port         int
+	Agents  string
+	DB      string
+	Host    string
+	BaseURL string
+	APIURL  string
+	Port    int
+	// Worker runs the scheduler + hub reporting without binding a listener.
+	Worker       bool
 	HubURL       string
 	HubNode      string
 	HubSecretEnv string
@@ -182,6 +192,15 @@ type Overrides struct {
 
 // Addr is the host:port the server binds.
 func (c Config) Addr() string { return fmt.Sprintf("%s:%d", c.Host, c.Port) }
+
+// APIBase is the platform API base URL the client verbs call: the configured
+// api_url when set, otherwise the address this project's own server binds.
+func (c Config) APIBase() string {
+	if u := strings.TrimSpace(c.APIURL); u != "" {
+		return strings.TrimRight(u, "/")
+	}
+	return "http://" + c.Addr()
+}
 
 // AgentsRoot is the absolute agents directory.
 func (c Config) AgentsRoot() string { return c.abs(c.Agents) }
@@ -309,6 +328,12 @@ func Resolve(dir string, ov Overrides) (Config, error) {
 	if v := os.Getenv("NEXUS_BASE_URL"); v != "" {
 		cfg.Provider.BaseURL = v
 	}
+	if v := os.Getenv("NEXUS_API_URL"); v != "" {
+		cfg.APIURL = v
+	}
+	if v := os.Getenv("NEXUS_WORKER"); v != "" {
+		cfg.Worker = v == "1" || strings.EqualFold(v, "true")
+	}
 	if v := os.Getenv("NEXUS_HUB_MODE"); v != "" {
 		cfg.HubMode = v == "1" || strings.EqualFold(v, "true")
 	}
@@ -343,6 +368,12 @@ func Resolve(dir string, ov Overrides) (Config, error) {
 	}
 	if ov.BaseURL != "" {
 		cfg.Provider.BaseURL = ov.BaseURL
+	}
+	if ov.APIURL != "" {
+		cfg.APIURL = ov.APIURL
+	}
+	if ov.Worker {
+		cfg.Worker = true
 	}
 	if ov.Port != 0 {
 		cfg.Port = ov.Port
@@ -384,6 +415,12 @@ func mergeFile(dst *Config, file Config) {
 	}
 	if file.Port != 0 {
 		dst.Port = file.Port
+	}
+	if file.APIURL != "" {
+		dst.APIURL = file.APIURL
+	}
+	if file.Worker {
+		dst.Worker = true
 	}
 	if file.Provider.BaseURL != "" {
 		dst.Provider.BaseURL = file.Provider.BaseURL

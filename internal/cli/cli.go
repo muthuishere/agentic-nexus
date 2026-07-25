@@ -2,7 +2,8 @@
 // server, the client, and the one-shot CI runner (ADR 0001 decisions 8 and 9 —
 // dashboard + CLI in every binary, the API is the contract).
 //
-// Verbs: init | run | dev | serve | version.
+// Verbs: init | run | workflow | agents | runs | logs | db | join | fleet |
+// dev | serve | version.
 package cli
 
 import (
@@ -13,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"time"
 )
 
 // App is one CLI invocation. Transport is a test seam for the LLM HTTP client.
@@ -24,7 +26,11 @@ type App struct {
 	Version   string
 	Transport http.RoundTripper
 	// Ready, when set, is called with the bound address once dev/serve listens.
+	// A worker (`--worker`) binds nothing and reports an EMPTY address.
 	Ready func(addr string)
+	// TickInterval overrides the scheduler cadence (test seam); zero means the
+	// package default.
+	TickInterval time.Duration
 }
 
 const usage = `agentic-nexus — grounded agent platform
@@ -34,10 +40,15 @@ Usage:
   agentic-nexus run <agent> <prompt>    execute one turn; --json for the full record
   agentic-nexus workflow list           list the project's workflows
   agentic-nexus workflow run <name>     run a workflow durably; --json, --resume, --input
+  agentic-nexus agents [name]           list the discovered agents, or show one; --json
+  agentic-nexus runs [run-id]           list runs, or show one with its scores; --json
+  agentic-nexus logs <run-id>           tail a live run's events from the API (SSE)
+  agentic-nexus db <migrate|status>     apply / report the database migrations
   agentic-nexus join <hub-url>          enroll this node in an enterprise hub
   agentic-nexus fleet [node]            list the fleet from the joined hub; --json
   agentic-nexus dev                     serve with hot reload, auth optional on loopback
   agentic-nexus serve                   serve for real: reload off, token auth required
+  agentic-nexus serve --worker          scheduler + hub reporting only, no port bound
   agentic-nexus version
 
 Common flags:
@@ -46,6 +57,19 @@ Common flags:
   --host HOST    bind host        (NEXUS_HOST)
   --port N       bind port        (NEXUS_PORT)
   --base-url URL LLM endpoint     (NEXUS_BASE_URL)
+  --url URL      platform API base URL for client verbs (NEXUS_API_URL)
+  --worker       run the scheduler and hub reporting without serving the API
+                                  (NEXUS_WORKER)
+
+Inspection flags:
+  agents / runs   --json
+  runs            --agent NAME  --status STATUS  --limit N
+  logs            --token-env VAR  NAME of the env var holding the API token
+                  --last-event-id N  resume the stream after this event id
+
+Verbs that read the API (logs) need an address (--url, else host:port) and a
+token: --token-env VAR, else the first tokens: entry in nexus.yaml whose named
+variable is set. The token VALUE is never printed, logged, or written anywhere.
 
 Hub flags (join / fleet):
   --hub URL         hub base URL                        (NEXUS_HUB_URL)
@@ -93,6 +117,14 @@ func (a *App) Main(ctx context.Context, args []string) int {
 		err = a.runOnce(ctx, rest)
 	case "workflow", "wf":
 		err = a.workflowCmd(ctx, rest)
+	case "agents":
+		err = a.agentsCmd(ctx, rest)
+	case "runs":
+		err = a.runsCmd(ctx, rest)
+	case "logs":
+		err = a.logsCmd(ctx, rest)
+	case "db":
+		err = a.dbCmd(ctx, rest)
 	case "join":
 		err = a.joinHub(ctx, rest)
 	case "fleet":
@@ -135,6 +167,8 @@ func (a *App) flags(name string, args []string) (*flag.FlagSet, *Overrides, erro
 	fs.StringVar(&ov.Host, "host", "", "bind host")
 	fs.IntVar(&ov.Port, "port", 0, "bind port")
 	fs.StringVar(&ov.BaseURL, "base-url", "", "LLM endpoint base URL")
+	fs.StringVar(&ov.APIURL, "url", "", "platform API base URL for client verbs")
+	fs.BoolVar(&ov.Worker, "worker", false, "run the scheduler and hub reporting with no HTTP listener")
 	fs.BoolVar(&ov.HubMode, "hub-mode", false, "serve as the enterprise hub (enrollment, fleet, gateway)")
 	fs.BoolVar(&ov.Gateway, "gateway", false, "serve the LLM gateway (server-side provider keys)")
 	fs.StringVar(&ov.HubURL, "hub", "", "enterprise hub base URL")

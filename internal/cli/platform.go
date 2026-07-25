@@ -24,8 +24,10 @@ type platform struct {
 	sched    *scheduler.Scheduler
 }
 
-// open assembles the platform and performs the first discovery scan.
-func (a *App) open(ctx context.Context, cfg Config) (*platform, error) {
+// openStore opens just the database — enough for the read-only verbs (`runs`,
+// `db`) that must work in a project with no agents folder and no server.
+// store.Open applies the migrations, so these verbs never meet an old schema.
+func (a *App) openStore(cfg Config) (*store.Store, error) {
 	dbPath := cfg.DBPath()
 	if dbPath != ":memory:" {
 		if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
@@ -35,6 +37,15 @@ func (a *App) open(ctx context.Context, cfg Config) (*platform, error) {
 	st, err := store.Open(dbPath)
 	if err != nil {
 		return nil, fmt.Errorf("open store %s: %w", dbPath, err)
+	}
+	return st, nil
+}
+
+// open assembles the platform and performs the first discovery scan.
+func (a *App) open(ctx context.Context, cfg Config) (*platform, error) {
+	st, err := a.openStore(cfg)
+	if err != nil {
+		return nil, err
 	}
 
 	runCfg := runtime.RunConfig{
