@@ -2,9 +2,6 @@ package selfext
 
 import (
 	"fmt"
-	"os"
-	"path"
-	"path/filepath"
 
 	"github.com/muthuishere/agentic-nexus/internal/manifest"
 	"github.com/muthuishere/agentic-nexus/internal/runtime"
@@ -88,90 +85,42 @@ func (s *Session) wikiWriteTool() runtime.Tool {
 
 // --- tool bodies ------------------------------------------------------------
 
+// The tool bodies are thin renderers over the shared pipeline in api.go: the
+// tool surface and the HTTP write routes must not be able to drift apart in what
+// they validate or refuse.
+
 func (s *Session) writeAgentManifest(kind string, args map[string]any, mustExist bool) runtime.ToolResult {
 	name, _ := args["name"].(string)
 	content, _ := args["manifest"].(string)
-	if err := safeSegment("agent", name); err != nil {
-		return runtime.ErrorResult(kind + ": " + err.Error())
-	}
-	if content == "" {
-		return runtime.ErrorResult(kind + ": manifest is required")
-	}
-	agentDir := filepath.Join(s.mgr.agentsRoot, name)
-	dest, err := resolveInTree(s.mgr.agentsRoot, path.Join(name, "agent.yaml"))
-	if err != nil {
-		return runtime.ErrorResult(kind + ": " + err.Error())
-	}
-	if err := checkTextContent("agent.yaml", []byte(content)); err != nil {
-		return runtime.ErrorResult(kind + ": " + err.Error())
-	}
-	_, statErr := os.Stat(dest)
-	switch {
-	case mustExist && statErr != nil:
-		return runtime.ErrorResult(fmt.Sprintf("%s: agent %q not found under the agents tree", kind, name))
-	case !mustExist && statErr == nil:
+	mut, err := s.writeAgent(kind, name, content, mustExist)
+	if ReasonOf(err) == ReasonExists {
+		// The tool surface says which tool to reach for instead.
 		return runtime.ErrorResult(fmt.Sprintf("%s: agent %q already exists; use agent_edit to change it", kind, name))
 	}
-	return s.result(kind, write{
-		kind: kind, dest: dest, content: []byte(content),
-		agentDir: agentDir, overlayRel: "agent.yaml", agentName: name,
-	})
+	return s.render(kind, mut, err)
 }
 
 func (s *Session) writeSkill(args map[string]any) runtime.ToolResult {
 	const kind = "skill_write"
 	target, _ := args["agent"].(string)
-	if target == "" {
-		target = s.manifest.Name
-	}
 	rel, _ := args["path"].(string)
 	content, _ := args["content"].(string)
-	if err := safeSegment("agent", target); err != nil {
-		return runtime.ErrorResult(kind + ": " + err.Error())
-	}
-	agentDir := filepath.Join(s.mgr.agentsRoot, target)
-	if _, err := os.Stat(filepath.Join(agentDir, "agent.yaml")); err != nil {
-		return runtime.ErrorResult(fmt.Sprintf("%s: agent %q not found under the agents tree", kind, target))
-	}
-	if err := validateRelPath(rel); err != nil {
-		return runtime.ErrorResult(kind + ": " + err.Error())
-	}
-	overlayRel := path.Join("skills", filepath.ToSlash(filepath.Clean(rel)))
-	dest, err := resolveInTree(s.mgr.agentsRoot, path.Join(target, overlayRel))
-	if err != nil {
-		return runtime.ErrorResult(kind + ": " + err.Error())
-	}
-	if err := checkTextContent(rel, []byte(content)); err != nil {
-		return runtime.ErrorResult(kind + ": " + err.Error())
-	}
-	return s.result(kind, write{
-		kind: kind, dest: dest, content: []byte(content),
-		agentDir: agentDir, overlayRel: overlayRel, agentName: target,
-	})
+	mut, err := s.WriteSkill(target, rel, content)
+	return s.render(kind, mut, err)
 }
 
 func (s *Session) writeWiki(args map[string]any) runtime.ToolResult {
 	const kind = "wiki_write"
 	rel, _ := args["path"].(string)
 	content, _ := args["content"].(string)
-	if err := validateRelPath(rel); err != nil {
-		return runtime.ErrorResult(kind + ": " + err.Error())
-	}
-	dest, err := resolveInTree(s.mgr.wikiRoot, rel)
-	if err != nil {
-		return runtime.ErrorResult(kind + ": " + err.Error())
-	}
-	if err := checkTextContent(rel, []byte(content)); err != nil {
-		return runtime.ErrorResult(kind + ": " + err.Error())
-	}
-	return s.result(kind, write{kind: kind, dest: dest, content: []byte(content)})
+	mut, err := s.WriteWiki(rel, content)
+	return s.render(kind, mut, err)
 }
 
-// result runs the pipeline and renders the outcome for the calling agent: the
+// render turns a pipeline outcome into a tool result for the calling agent: the
 // error text on failure (so it can self-correct), the recorded mutation on
 // success.
-func (s *Session) result(kind string, w write) runtime.ToolResult {
-	mut, err := s.apply(w)
+func (s *Session) render(kind string, mut Mutation, err error) runtime.ToolResult {
 	if err != nil && mut.Path == "" {
 		return runtime.ErrorResult(kind + ": " + err.Error())
 	}

@@ -120,6 +120,53 @@ tools:
 				}
 			},
 		},
+		{
+			name: "managed ui",
+			yaml: "does: x\nmanaged: ui\n",
+			check: func(t *testing.T, m *Manifest) {
+				if m.Managed != ManagedUI {
+					t.Fatalf("managed: %q", m.Managed)
+				}
+				if m.CodeManaged() {
+					t.Fatal("managed: ui must not be code-managed")
+				}
+				if !m.Editable() {
+					t.Fatal("managed: ui must be editable")
+				}
+			},
+		},
+		{
+			name: "managed code",
+			yaml: "does: x\nmanaged: code\n",
+			check: func(t *testing.T, m *Manifest) {
+				if m.Managed != ManagedCode {
+					t.Fatalf("managed: %q", m.Managed)
+				}
+				if !m.CodeManaged() {
+					t.Fatal("managed: code must be code-managed")
+				}
+				if m.Editable() {
+					t.Fatal("managed: code must not be editable")
+				}
+			},
+		},
+		{
+			name: "managed absent means editable",
+			yaml: "does: x\n",
+			check: func(t *testing.T, m *Manifest) {
+				if m.Managed != "" {
+					t.Fatalf("absent managed must stay empty, got %q", m.Managed)
+				}
+				if m.CodeManaged() {
+					t.Fatal("an absent managed key must not imply code ownership")
+				}
+				if !m.Editable() {
+					t.Fatal("an absent managed key must be editable")
+				}
+			},
+		},
+		{name: "unknown managed value", yaml: "does: x\nmanaged: terraform\n", wantErr: "managed"},
+		{name: "managed is case sensitive", yaml: "does: x\nmanaged: Code\n", wantErr: "managed"},
 		{name: "unknown manage capability", yaml: "does: x\nmanage: [everything]\n", wantErr: "manage"},
 		{name: "duplicate manage capability", yaml: "does: x\nmanage: [wiki, wiki]\n", wantErr: "manage"},
 		{name: "missing does", yaml: "name: x\n", wantErr: "does"},

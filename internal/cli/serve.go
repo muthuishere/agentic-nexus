@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/muthuishere/agentic-nexus/internal/hub"
 	"github.com/muthuishere/agentic-nexus/internal/notify"
 	"github.com/muthuishere/agentic-nexus/internal/obs"
+	"github.com/muthuishere/agentic-nexus/internal/selfext"
 	"github.com/muthuishere/agentic-nexus/internal/steps"
 	"github.com/muthuishere/agentic-nexus/internal/storebind"
 	"github.com/muthuishere/agentic-nexus/internal/workflow"
@@ -138,6 +140,22 @@ func (a *App) serve(ctx context.Context, args []string, dev bool) error {
 		Dashboard:   cfg.DashboardEnabled(dev),
 		Version:     a.version(),
 		Logf:        a.logf,
+	}
+
+	// Agent FOLDER writes (M2): the dashboard's create/edit routes go through the
+	// living layer (internal/selfext), which validates a proposed manifest with the
+	// real parser in a temp overlay before anything touches the project, and commits
+	// the applied file when the project is a git repo. A tree that cannot be managed
+	// is reported and the write routes simply answer 503 — the rest of the API is
+	// unaffected.
+	agentsRoot := cfg.AgentsRoot()
+	if mgr, err := selfext.NewManager(selfext.Config{
+		Root:      filepath.Dir(agentsRoot),
+		AgentsDir: filepath.Base(agentsRoot),
+	}); err != nil {
+		a.logf("agent folder writes unavailable: %v", err)
+	} else {
+		srv.SelfExt = mgr
 	}
 
 	// Hub mode: this server serves the fleet (ADR 0002).

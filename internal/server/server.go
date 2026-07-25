@@ -24,6 +24,7 @@ import (
 	"github.com/muthuishere/agentic-nexus/internal/gateway"
 	"github.com/muthuishere/agentic-nexus/internal/hub"
 	"github.com/muthuishere/agentic-nexus/internal/obs"
+	"github.com/muthuishere/agentic-nexus/internal/selfext"
 	"github.com/muthuishere/agentic-nexus/internal/steps"
 	"github.com/muthuishere/agentic-nexus/internal/store"
 	"github.com/muthuishere/agentic-nexus/internal/stream"
@@ -90,6 +91,12 @@ type Server struct {
 	DashboardCSP string
 	// Version is the binary version reported by /api/capabilities ("" ⇒ omitted).
 	Version string
+
+	// SelfExt owns the managed agents/ and wiki/ trees. Non-nil mounts the agent
+	// FOLDER write routes (ADR 0001 decision 2: the folders are the one source of
+	// truth, so a dashboard write is a folder write). Nil ⇒ those routes answer
+	// 503 rather than pretend a folder was written.
+	SelfExt *selfext.Manager
 
 	// Policies is the per-tenant policy layer of request-context DI (design D5).
 	Policies map[string]TenantPolicy
@@ -206,6 +213,10 @@ func (s *Server) Handler() http.Handler {
 
 	mux.Handle("GET /api/agents", s.auth(authz.ScopeRead, false, http.HandlerFunc(s.listAgents)))
 	mux.Handle("GET /api/agents/{name}", s.auth(authz.ScopeRead, true, http.HandlerFunc(s.getAgent)))
+	// Agent FOLDER writes (M2 task 2.8 support): write-scoped, and refused for a
+	// folder that declares `managed: code`. See agentwrite.go.
+	mux.Handle("POST /api/agents", s.auth(authz.ScopeWrite, false, http.HandlerFunc(s.createAgent)))
+	mux.Handle("PUT /api/agents/{name}", s.auth(authz.ScopeWrite, true, http.HandlerFunc(s.editAgent)))
 	mux.Handle("POST /api/agents/{name}/runs", s.auth(authz.ScopeRun, true, http.HandlerFunc(s.startRun)))
 	mux.Handle("GET /api/runs", s.auth(authz.ScopeRead, false, http.HandlerFunc(s.listRuns)))
 	mux.Handle("GET /api/runs/{id}", s.auth(authz.ScopeRead, false, http.HandlerFunc(s.getRun)))
@@ -307,6 +318,11 @@ type agentSummary struct {
 	Model     string   `json:"model,omitempty"`
 	Provider  string   `json:"provider,omitempty"`
 	Grounding []string `json:"grounding,omitempty"`
+	// Managed is the folder's ownership label from `managed:` ("" ⇒ not declared).
+	Managed string `json:"managed,omitempty"`
+	// Editable is ALWAYS present: a UI must not have to know what an absent
+	// `managed:` key defaults to in order to decide whether to show edit controls.
+	Editable bool `json:"editable"`
 }
 
 func summarize(e *discovery.Entry) agentSummary {
@@ -318,7 +334,10 @@ func summarize(e *discovery.Entry) agentSummary {
 	if m.Grounding.Code != "" {
 		g = append(g, "code")
 	}
-	return agentSummary{Name: m.Name, Does: m.Does, Model: m.Model.Name, Provider: m.Model.Provider, Grounding: g}
+	return agentSummary{
+		Name: m.Name, Does: m.Does, Model: m.Model.Name, Provider: m.Model.Provider,
+		Grounding: g, Managed: string(m.Managed), Editable: m.Editable(),
+	}
 }
 
 func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {

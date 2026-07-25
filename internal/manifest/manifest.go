@@ -69,6 +69,27 @@ const (
 	ManageWiki   ManageCapability = "wiki"
 )
 
+// Managed declares WHO OWNS this agent folder (M2). It is an ownership label,
+// not a permission: the platform's write scope still decides who may call a
+// write route at all. What this changes is whether the folder is a legitimate
+// TARGET for one.
+//
+// Absent (the default) means the folder is editable: every agent written before
+// this key existed keeps working exactly as it did, and a folder does not have to
+// opt in to being manageable. `managed: code` is the explicit opt-OUT — the folder
+// is owned by the repository (a human, a template, a generator), so the API
+// refuses to modify it and the dashboard renders it without edit controls.
+// `managed: ui` states the opposite intention out loud, and is what the write
+// routes stamp into a manifest they create.
+type Managed string
+
+const (
+	// ManagedUI marks a folder the dashboard/API owns and may rewrite.
+	ManagedUI Managed = "ui"
+	// ManagedCode marks a folder the repository owns: read-only over the API.
+	ManagedCode Managed = "code"
+)
+
 // APIAuth is how a folder-declared route authenticates its caller (M1 design
 // D7). A route is never trusted: it always declares one of these explicitly,
 // and the default is the same auth the platform's own routes use.
@@ -117,6 +138,8 @@ type Manifest struct {
 	Tools     Tools              `yaml:"tools"`
 	Manage    []ManageCapability `yaml:"manage"`
 	API       []APIRoute         `yaml:"api"`
+	// Managed is the folder's ownership label ("" ⇒ editable; see Managed).
+	Managed Managed `yaml:"managed"`
 
 	// Dir is the agent folder the manifest was loaded from.
 	Dir string `yaml:"-"`
@@ -169,6 +192,14 @@ func Load(dir string) (*Manifest, error) {
 		if _, err := CronParser.Parse(sc.Cron); err != nil {
 			return nil, fmt.Errorf("%s: schedule[%d]: invalid cron %q: %v", path, i, sc.Cron, err)
 		}
+	}
+	// managed: is validated as strictly as every other closed set here — a typo
+	// like `managed: cod` must fail the folder loudly, not silently make it
+	// editable (which is the dangerous direction of that mistake).
+	switch m.Managed {
+	case "", ManagedUI, ManagedCode:
+	default:
+		return nil, fmt.Errorf("%s: unknown managed owner %q (want ui or code; omit the key for an editable folder)", path, m.Managed)
 	}
 	seen := map[ManageCapability]bool{}
 	for i, c := range m.Manage {
@@ -288,6 +319,15 @@ func validateAPI(file string, routes []APIRoute) error {
 	}
 	return nil
 }
+
+// CodeManaged reports whether the repository owns this folder, i.e. whether an
+// API write route must refuse to modify it.
+func (m *Manifest) CodeManaged() bool { return m.Managed == ManagedCode }
+
+// Editable is the inverse of CodeManaged, spelled the way a UI asks the question.
+// An absent `managed:` key is editable — the default is deliberately permissive
+// so that pre-existing folders keep behaving as they always did.
+func (m *Manifest) Editable() bool { return !m.CodeManaged() }
 
 // Manages reports whether the manifest declares the given self-extension
 // capability. A manifest with no `manage:` key manages nothing.

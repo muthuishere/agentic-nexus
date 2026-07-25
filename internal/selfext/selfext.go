@@ -183,7 +183,9 @@ func (s *Session) apply(w write) (Mutation, error) {
 
 	if w.agentDir != "" {
 		if err := s.validateOverlay(w); err != nil {
-			return Mutation{}, err
+			// A validation failure is the caller's to fix, and the message is the
+			// real parser's — classified so an HTTP surface can answer 400.
+			return Mutation{}, wrapReason(ReasonInvalid, err)
 		}
 	}
 
@@ -194,7 +196,7 @@ func (s *Session) apply(w write) (Mutation, error) {
 	rel = filepath.ToSlash(rel)
 	diff := unifiedDiff(rel, old, w.content)
 	if diff == "" {
-		return Mutation{}, fmt.Errorf("no change: %s already has exactly this content", rel)
+		return Mutation{}, refuse(ReasonNoChange, "no change: %s already has exactly this content", rel)
 	}
 	if err := atomicWrite(w.dest, w.content); err != nil {
 		return Mutation{}, err

@@ -40,7 +40,10 @@ type CapabilityFeatures struct {
 	Schedules bool `json:"schedules"`
 	Workflows bool `json:"workflows"`
 	// Cost is the cost-ledger read API (spend/tokens by dimension, budget burn).
-	Cost         bool `json:"cost"`
+	Cost bool `json:"cost"`
+	// AgentWrite is the agent-FOLDER write API (POST /api/agents,
+	// PUT /api/agents/{name}). False ⇒ the UI offers no create/edit controls.
+	AgentWrite   bool `json:"agent_write"`
 	Hub          bool `json:"hub"`
 	Fleet        bool `json:"fleet"`
 	Gateway      bool `json:"gateway"`
@@ -73,6 +76,7 @@ func (s *Server) Capabilities() Capabilities {
 			Schedules:       s.Store != nil,
 			Workflows:       workflows,
 			Cost:            s.Store != nil,
+			AgentWrite:      s.SelfExt != nil,
 			Hub:             s.Hub != nil,
 			Fleet:           s.Hub != nil,
 			Gateway:         s.Gateway != nil,
