@@ -123,6 +123,7 @@ func TestStoreConformance(t *testing.T) {
 func conformanceCases() []storeCase {
 	var all []storeCase
 	all = append(all, coreCases()...)
+	all = append(all, workflowCases()...)
 	return all
 }
 

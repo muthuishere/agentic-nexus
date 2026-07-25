@@ -111,13 +111,15 @@ func (s *Store) appliedMigrations() ([]string, error) {
 	return out, rows.Err()
 }
 
-// splitStatements splits a migration file into single statements. Migration SQL
-// in this package never contains a semicolon inside a literal or comment, which
-// keeps this split trivial and the pgx (extended protocol) path happy.
+// splitStatements strips `--` comment lines and then splits a migration file
+// into single statements (pgx speaks the extended protocol, which rejects
+// multi-statement Exec). Comments go first so a semicolon inside prose cannot
+// become a statement boundary. Migration SQL in this package never contains a
+// semicolon inside a string literal.
 func splitStatements(body string) []string {
 	var out []string
-	for _, raw := range strings.Split(body, ";") {
-		stmt := strings.TrimSpace(stripComments(raw))
+	for _, raw := range strings.Split(stripComments(body), ";") {
+		stmt := strings.TrimSpace(raw)
 		if stmt != "" {
 			out = append(out, stmt)
 		}

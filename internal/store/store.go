@@ -128,6 +128,26 @@ func ts(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
 
 func parseTS(v string) (time.Time, error) { return time.Parse(time.RFC3339Nano, v) }
 
+// nullTS renders an optional timestamp for a nullable TEXT column.
+func nullTS(t *time.Time) any {
+	if t == nil {
+		return nil
+	}
+	return ts(*t)
+}
+
+// parseNullTS reads a nullable timestamp column back.
+func parseNullTS(v sql.NullString) (*time.Time, error) {
+	if !v.Valid || v.String == "" {
+		return nil, nil
+	}
+	t, err := parseTS(v.String)
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
 // ---- runs ----
 
 // Run is one row of the runs partition.
