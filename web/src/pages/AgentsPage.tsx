@@ -1,3 +1,5 @@
+import type { AgentSummary } from "@agentic-nexus/client";
+
 import { Badge, Empty, ErrorBox, PageHead, Spinner } from "../components/ui";
 import { useAsync } from "../lib/hooks";
 import { nexus } from "../lib/nexus";
@@ -52,6 +54,7 @@ export function AgentsPage(): JSX.Element {
                 <th>Does</th>
                 <th>Model</th>
                 <th>Grounding</th>
+                <th>Owner</th>
               </tr>
             </thead>
             <tbody>
@@ -86,6 +89,9 @@ export function AgentsPage(): JSX.Element {
                       </span>
                     )}
                   </td>
+                  <td className="nowrap">
+                    <OwnerBadge agent={a} />
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -93,5 +99,34 @@ export function AgentsPage(): JSX.Element {
         </div>
       ) : null}
     </>
+  );
+}
+
+/**
+ * OwnerBadge reports who owns a folder, from the server's `editable` flag.
+ *
+ * It reads `editable` rather than re-deriving it from `managed`: an absent
+ * `managed:` key is editable today, and a UI that reimplements that default is a
+ * UI that will one day offer an edit button the server answers with a 409.
+ */
+function OwnerBadge({ agent }: { agent: AgentSummary }): JSX.Element {
+  if (!agent.editable) {
+    return (
+      <Badge kind="neutral" title="managed: code — the repository owns this folder. Read-only over the API; edit it in git.">
+        code-managed
+      </Badge>
+    );
+  }
+  if (agent.managed === "ui") {
+    return (
+      <Badge kind="info" title="managed: ui — this folder declares that the dashboard owns it.">
+        ui
+      </Badge>
+    );
+  }
+  return (
+    <span className="dim small" title="No managed: key. Editable over the API by default.">
+      editable
+    </span>
   );
 }

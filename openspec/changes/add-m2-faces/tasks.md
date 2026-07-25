@@ -21,15 +21,15 @@ working with no npm installed** — that is a test, not an aspiration.
       no external fonts (CSP-safe, offline-capable).
 - [x] 2.2 Agents: list, detail, chat panel over resumable SSE (reconnect with
       Last-Event-ID).
-- [ ] 2.3 Runs: history with filters; detail showing verdict, flagged claims and
+- [x] 2.3 Runs: history with filters; detail showing verdict, flagged claims and
       retrieved passages.
 - [x] 2.4 Workflows: definition list, run view with step graph + per-step verdict,
       suspended run shows waiting-for and offers resume.
 - [x] 2.5 Schedules: list/create/delete.
-- [ ] 2.6 Ops view: cost/tokens by agent/model/token/node, verdict trend, budget
+- [x] 2.6 Ops view: cost/tokens by agent/model/token/node, verdict trend, budget
       burn, latency — all from the cost ledger and runs API.
-- [ ] 2.7 Fleet view (hub mode only): nodes, liveness, per-node runs and spend.
-- [ ] 2.8 Agent editor writing folders; code-managed agents read-only.
+- [x] 2.7 Fleet view (hub mode only): nodes, liveness, per-node runs and spend.
+- [x] 2.8 Agent editor writing folders; code-managed agents read-only.
 
 ## 3. TS client SDK (clients/typescript)
 

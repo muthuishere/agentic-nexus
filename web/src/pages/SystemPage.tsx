@@ -181,8 +181,8 @@ export function SystemPage(): JSX.Element {
 
       <h2>API gaps this dashboard is working around</h2>
       <p className="small dim">
-        Each of these is a place a page wanted data the HTTP API does not return. None of them was papered over with a
-        dashboard-only endpoint, because a private endpoint would make the UI the only client that can do the thing.
+        Each of these is a place a page wants data the HTTP API does not return. None was papered over with a
+        dashboard-only endpoint, because a private endpoint would make the UI the only client able to do the thing.
       </p>
       <div className="table-wrap">
         <table>
@@ -204,54 +204,63 @@ export function SystemPage(): JSX.Element {
           </tbody>
         </table>
       </div>
+
+      <h3>Closed</h3>
+      <p className="small dim">
+        These were on the list above and are now real routes. Kept as a record so the list reads as a ledger rather than a
+        standing complaint.
+      </p>
+      <div className="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Was missing</th>
+              <th>Now</th>
+            </tr>
+          </thead>
+          <tbody>
+            {CLOSED.map((c) => (
+              <tr key={c.was}>
+                <td className="small">{c.was}</td>
+                <td className="mono small">{c.now}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </>
   );
 }
 
 const GAPS: { missing: string; wanted: string; go: string }[] = [
   {
-    missing: "Cost ledger over HTTP — rows and grouped totals (no /api/cost)",
-    wanted: "Ops: spend by agent / model / token / node, budget burn",
-    go: "store.CostEntry, Store.ListCost, Store.CostByDimension",
-  },
-  {
-    missing: "Retrieved passages on a stored run",
-    wanted: "Run detail: the evidence a verdict was measured against",
-    go: "executor.RunOutcome.Sources (live `done` event only)",
-  },
-  {
-    missing: "Structured flagged claims on a run",
-    wanted: "Run detail: which sentences the gate flagged",
-    go: "grounding.Verdict.Claims — flattened into the score `reason` string",
-  },
-  {
-    missing: "A write route for agent folders (POST/PUT /api/agents)",
-    wanted: "Agent editor: create and edit an agent from the UI",
-    go: "manifest.Manifest + the discovery watcher (read path only)",
-  },
-  {
-    missing: "An ownership field on the manifest (e.g. managed: code)",
-    wanted: "Agent editor: show a code-managed agent without edit controls",
-    go: "no such field in internal/manifest",
-  },
-  {
-    missing: "Notification subscriptions over HTTP",
-    wanted: "System: the subscription list",
-    go: "notify.Dispatcher.Subscriptions(), Adapters(), Dropped()",
-  },
-  {
     missing: "Machine-readable error bodies on the core REST API",
     wanted: "Every page: a reason to switch on, not a status to guess from",
     go: "http.Error plain text (only internal/gateway emits a code)",
   },
   {
+    missing: "Notification subscriptions over HTTP",
+    wanted: "This page: the subscription list",
+    go: "notify.Dispatcher.Subscriptions(), Adapters(), Dropped()",
+  },
+  {
     missing: "Time-range filter and pagination on /api/runs",
-    wanted: "Runs history and the ops verdict trend over a chosen window",
+    wanted: "Runs history; the ops verdict trend and latency over a chosen window",
     go: "store.RunFilter{Agent,Status,Limit} — server pins Limit to 100",
   },
   {
-    missing: "Budget state (cap, spent, window) from the gateway",
-    wanted: "Ops: burn as a share of the cap",
-    go: "internal/gateway budget enforcement (no read route)",
+    missing: "A route returning an agent's raw agent.yaml text",
+    wanted: "Agent editor: change one key without rebuilding the file from a lossy summary",
+    go: "manifest.Manifest is returned parsed; PUT takes the whole file",
   },
-];
+]
+
+/** Gaps that WERE on this list and are now closed. Kept as a record, not a to-do. */
+const CLOSED: { was: string; now: string }[] = [
+  { was: "Cost ledger over HTTP", now: "GET /api/cost, /api/cost/by/{dimension}, /api/cost/budgets" },
+  { was: "Retrieved passages on a stored run", now: "GET /api/runs/{id} returns sources + sources_dropped" },
+  { was: "A write route for agent folders", now: "POST /api/agents, PUT /api/agents/{name}" },
+  { was: "An ownership field on the manifest", now: "managed: ui|code, with an always-present editable flag" },
+  { was: "Budget state from the gateway", now: "GET /api/cost/budgets reports limit, spend, burn and window" },
+  { was: "waiting_for naming the step but resume needing the event", now: "waiting_event is published; a mismatch is a 400" },
+]

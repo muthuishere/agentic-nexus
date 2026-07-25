@@ -1,5 +1,7 @@
+import { isEditable } from "@agentic-nexus/client";
+
 import { ChatPanel } from "../components/ChatPanel";
-import { ApiGap, Badge, ErrorBox, PageHead, Spinner, StatusBadge, VerdictBadge } from "../components/ui";
+import { Badge, ErrorBox, PageHead, Spinner, StatusBadge, VerdictBadge } from "../components/ui";
 import { relTime, truncate } from "../lib/format";
 import { useAsync } from "../lib/hooks";
 import { nexus } from "../lib/nexus";
@@ -14,6 +16,9 @@ import { useFeature } from "../App";
 export function AgentDetailPage({ name }: { name: string }): JSX.Element {
   const agent = useAsync((signal) => nexus.agents.get(name, { signal }), [name]);
   const runsOn = useFeature("runs");
+  const writeOn = useFeature("agent_write");
+  // Gated on the SERVER's flag, never on a local reading of `managed`.
+  const editable = isEditable(agent.data?.agent);
   const runs = useAsync(
     (signal) => (runsOn ? nexus.runs.list({ agent: name }, { signal }) : Promise.resolve([])),
     [name, runsOn],
@@ -29,6 +34,11 @@ export function AgentDetailPage({ name }: { name: string }): JSX.Element {
             <Link to="/agents" className="btn">
               ← All agents
             </Link>
+            {writeOn && editable ? (
+              <Link to={`/agents/${encodeURIComponent(name)}/edit`} className="btn">
+                Edit folder…
+              </Link>
+            ) : null}
             <button onClick={agent.reload}>Refresh</button>
           </>
         }
@@ -60,6 +70,24 @@ export function AgentDetailPage({ name }: { name: string }): JSX.Element {
                   agent.data.agent.grounding!.join(", ")
                 ) : (
                   <span className="dim">none declared</span>
+                )}
+              </dd>
+              <dt>Owner</dt>
+              <dd>
+                {editable ? (
+                  <>
+                    <Badge kind={agent.data.agent.managed === "ui" ? "info" : "neutral"}>
+                      {agent.data.agent.managed || "editable"}
+                    </Badge>{" "}
+                    <span className="small dim">this folder may be rewritten through the API</span>
+                  </>
+                ) : (
+                  <>
+                    <Badge kind="neutral">code-managed</Badge>{" "}
+                    <span className="small dim">
+                      the repository owns it: read-only over the API, edited in git
+                    </span>
+                  </>
                 )}
               </dd>
               <dt>Verifier</dt>
@@ -144,12 +172,25 @@ export function AgentDetailPage({ name }: { name: string }): JSX.Element {
           ) : null}
 
           <h2>Editing</h2>
-          <ApiGap needs="a write route for agent folders (POST/PUT /api/agents)">
-            The API is read-only for agents, so this page cannot write the folder — see{" "}
-            <Link to="/agents/new">New agent</Link>, which generates the exact files to drop on disk. The folder stays
-            the single source of truth either way: whatever lands in <code className="mono">{agent.data.dir}</code> hot
-            reloads into this page.
-          </ApiGap>
+          {!writeOn ? (
+            <p className="small dim">
+              This server has no managed agents tree (<code>features.agent_write: false</code>), so the folder cannot be
+              written over the API here. Whatever lands in <code className="mono">{agent.data.dir}</code> still hot
+              reloads into this page.
+            </p>
+          ) : editable ? (
+            <p className="small dim">
+              <Link to={`/agents/${encodeURIComponent(name)}/edit`}>Edit the folder</Link> — a save writes{" "}
+              <code className="mono">{agent.data.dir}/agent.yaml</code>, commits it when the tree is a git repo, and
+              rescans so the change is live. The folder remains the single source of truth: editing it on disk shows up
+              here just the same.
+            </p>
+          ) : (
+            <p className="small dim">
+              No edit controls: this folder declares <code>managed: {agent.data.agent.managed}</code>, so the repository
+              owns it. Change it in git at <code className="mono">{agent.data.dir}</code>.
+            </p>
+          )}
         </div>
       ) : null}
     </>

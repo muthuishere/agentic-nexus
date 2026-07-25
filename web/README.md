@@ -49,15 +49,16 @@ the UI avoids offering a link to a route the server never mounted.
 | --- | --- |
 | `/ui/agents` | `GET /api/agents` |
 | `/ui/agents/:name` | `GET /api/agents/{name}`, `GET /api/runs?agent=`, `POST /api/agents/{name}/runs` (SSE), `GET /api/runs/{id}/stream` |
-| `/ui/agents/new` | none — composes an agent folder (see the gap below) |
+| `/ui/agents/new` | `POST /api/agents` |
+| `/ui/agents/:name/edit` | `GET /api/agents/{name}`, `PUT /api/agents/{name}` |
 | `/ui/runs` | `GET /api/runs?agent=&status=` |
 | `/ui/runs/:id` | `GET /api/runs/{id}` |
 | `/ui/workflows` | `GET /api/workflows`, `GET /api/workflow-runs?status=` |
 | `/ui/workflows/:name` | `GET /api/workflows/{name}`, `POST /api/workflows/{name}/runs` |
 | `/ui/workflow-runs/:id` | `GET /api/workflow-runs/{id}`, `/stream`, `POST …/resume` |
 | `/ui/schedules` | `GET`/`POST /api/schedules`, `DELETE /api/schedules/{id}` |
-| `/ui/ops` | `GET /api/runs`, `GET /metrics` |
-| `/ui/fleet` | `GET /fleet`, `GET /fleet/nodes/{node}` (hub mode only) |
+| `/ui/ops` | `GET /api/cost`, `GET /api/cost/by/{dim}`, `GET /api/cost/budgets`, `GET /api/runs`, `GET /metrics` |
+| `/ui/fleet` | `GET /fleet`, `GET /fleet/nodes/{node}`, `GET /api/cost/by/node` (hub mode only) |
 | `/ui/system` | `GET /api/capabilities`, `GET /api/routes`, `GET /healthz` |
 
 No page has a private endpoint. Where the API cannot answer, the page renders an
@@ -77,10 +78,28 @@ the panel parks `{runId, lastEventId}` (a run id, never a token) in
 
 **Resuming a workflow needs the wait node's EVENT name, not the step id.**
 `waiting_for` reports the step (`human`); resume matches the `wait:` value
-(`approval`). Resuming with the step id answers 202 and then does nothing, with no
-error. So the run page resolves the event name from the definition
-(`GET /api/workflows/{name}`) and explains the discrepancy on screen. This is an
-API wart, documented on `/ui/system`.
+(`approval`). The API now publishes `waiting_event` too, and a mismatched resume is
+a 400 naming both — it used to be a silent 202 that did nothing, which this page is
+how we found. The run page prefers `waiting_event` and keeps the
+definition-lookup as a fallback for older servers.
+
+## Two places this UI is deliberately careful
+
+**It never computes money.** Every dollar on the ops view is a number
+`/api/cost*` returned. The page renders the server's `total`, not a sum of the
+`entries` it fetched: `entries` is a page and `total` covers the whole filtered
+slice, so re-adding the visible rows would under-report spend silently as the
+ledger grows. An unpriced model yields `cost_usd: 0` and the row is still counted —
+that zero is an answer, never a hole to fill with an estimate.
+
+**Editing an agent cannot read the file it replaces.** `PUT /api/agents/{name}`
+takes the whole `agent.yaml`, but no route returns the current text —
+`GET /api/agents/{name}` gives the parsed summary, which omits `tools:`,
+`manage:`, `api:` and every comment. So a manifest rebuilt from it can be missing
+keys the folder really has. The editor states that before you save, lets you edit
+the raw YAML instead, and calls out every removed line in the returned diff
+afterwards. Visible loss, recoverable from git — not a silent one. Edit controls
+are gated on the server's `editable` flag, never on a local reading of `managed`.
 
 ## Honesty about verdicts
 

@@ -1,6 +1,7 @@
 import { flaggedClaims, gateScore, stripGateAnnotation } from "@agentic-nexus/client";
+import type { Passage, Verdict } from "@agentic-nexus/client";
 
-import { ApiGap, ErrorBox, PageHead, Spinner, StatusBadge, VerdictBadge, VerdictExplainer } from "../components/ui";
+import { Badge, ErrorBox, PageHead, Spinner, StatusBadge, VerdictBadge, VerdictExplainer } from "../components/ui";
 import { duration, num, relTime, runLatencyMs, shortTime } from "../lib/format";
 import { useAsync } from "../lib/hooks";
 import { nexus } from "../lib/nexus";
@@ -10,16 +11,18 @@ import { Link } from "../lib/router";
  * Run detail — `GET /api/runs/{id}`, which returns `{run, scores}`.
  *
  * The dashboard spec asks this page to show, for an unsupported answer, "which
- * claims were flagged and which passages were retrieved". Exactly one of those is
- * obtainable today:
+ * claims were flagged and which passages were retrieved". Both now come from the
+ * one route:
  *
- *  - **flagged claims** — recoverable, but only by PARSING the gate's score
- *    `reason` (`"unsupported claims: a | b"`). There is no structured field. The
- *    SDK's `flaggedClaims()` owns that parse so it is in one place;
- *  - **retrieved passages** — NOT obtainable. `executor.RunOutcome.Sources`
- *    exists only on the live stream's terminal `done` event; the `runs` table has
- *    no passages column and no route returns them. So this page says so instead
- *    of showing an empty list that looks like "nothing was retrieved".
+ *  - **retrieved passages** — `sources` (always an array) plus `sources_dropped`.
+ *    The store caps a passage at 8 KiB and a run at 64 passages, so this page
+ *    renders BOTH bounds: a clipped passage is marked, and the dropped count is
+ *    stated. That is not pedantry — evidence shown as complete when it is not
+ *    makes a verdict misleading, since the missing tail could be the very sentence
+ *    that supported a flagged claim;
+ *  - **flagged claims** — still recovered by PARSING the gate's score `reason`
+ *    (`"unsupported claims: a | b"`); there is no structured field for them. The
+ *    SDK's `flaggedClaims()` owns that parse so it lives in exactly one place.
  */
 export function RunDetailPage({ id }: { id: string }): JSX.Element {
   const { data, error, loading, reload } = useAsync((signal) => nexus.runs.get(id, { signal }), [id]);
@@ -116,7 +119,8 @@ export function RunDetailPage({ id }: { id: string }): JSX.Element {
               <h3>Flagged claims ({claims.length})</h3>
               <p className="small dim">
                 Each sentence below was not found, close to verbatim, in any single retrieved passage. A correct
-                paraphrase lands here too — this is a list of sentences to CHECK, not a list of errors.
+                paraphrase lands here too — this is a list of sentences to CHECK against the passages further down, not a
+                list of errors.
               </p>
               {claims.map((c, i) => (
                 <div className="claim small" key={i}>
@@ -126,13 +130,7 @@ export function RunDetailPage({ id }: { id: string }): JSX.Element {
             </>
           ) : null}
 
-          <h3>Retrieved passages</h3>
-          <ApiGap needs="the passages a stored run was checked against">
-            <code>executor.RunOutcome.Sources</code> is published on the live stream&apos;s terminal <code>done</code>{" "}
-            event, but it is not persisted and <code>GET /api/runs/{"{id}"}</code> does not return it. Passages are
-            therefore visible while a run streams (the agent&apos;s chat panel shows them) and unavailable afterwards.
-            Adding them to the run record — API, CLI and SDK together — would close this.
-          </ApiGap>
+          <Evidence sources={data?.sources ?? []} dropped={data?.sources_dropped ?? 0} verdict={run.verdict} />
 
           {(data?.scores ?? []).filter((s) => s.scorer !== gate?.scorer).length > 0 ? (
             <>
@@ -165,6 +163,86 @@ export function RunDetailPage({ id }: { id: string }): JSX.Element {
           ) : null}
         </div>
       ) : null}
+    </>
+  );
+}
+
+/**
+ * Evidence renders the passages the verdict was measured against, and is honest
+ * about the two ways the stored set can be incomplete.
+ *
+ * Why both bounds are shown rather than quietly absorbed:
+ *
+ *  - a `truncated` passage was clipped at 8 KiB. Rendering it as whole invites the
+ *    reader to conclude "the passage does not contain that claim" when the tail
+ *    they cannot see might;
+ *  - `sources_dropped > 0` means the run retrieved MORE passages than were kept.
+ *    A claim the gate flagged may have been supported by a passage that is not on
+ *    this page at all, so an `unsupported` verdict here is not fully reviewable —
+ *    and the page has to say that rather than let it be inferred.
+ */
+function Evidence({
+  sources,
+  dropped,
+  verdict,
+}: {
+  sources: Passage[];
+  dropped: number;
+  verdict: Verdict | undefined;
+}): JSX.Element {
+  const truncated = sources.filter((s) => s.truncated).length;
+  return (
+    <>
+      <h3>
+        Retrieved passages{sources.length > 0 ? ` (${sources.length})` : ""}
+      </h3>
+
+      {sources.length === 0 ? (
+        <div className={`notice ${verdict === "no-evidence" || verdict === "refused" ? "warn" : "info"}`}>
+          <h4>No passages were retrieved for this run</h4>
+          <p className="small">
+            {verdict === "no-evidence" || verdict === "refused"
+              ? "Which is exactly why the verdict is what it is: with nothing retrieved there was nothing to check the answer against."
+              : "The gate had no evidence to measure this answer against. If this agent declares a grounding source, its retrieval returned nothing for this prompt."}
+          </p>
+        </div>
+      ) : null}
+
+      {dropped > 0 ? (
+        <div className="notice warn">
+          <h4>
+            {dropped} further passage{dropped === 1 ? "" : "s"} was not stored
+          </h4>
+          <p className="small">
+            A run keeps at most 64 passages. The evidence below is therefore INCOMPLETE, and a flagged claim may have been
+            supported by a passage that is not on this page. Treat the verdict as provisional for this run.
+          </p>
+        </div>
+      ) : null}
+
+      {truncated > 0 ? (
+        <p className="small dim">
+          {truncated} passage{truncated === 1 ? " was" : "s were"} clipped to the 8 KiB per-passage cap and{" "}
+          {truncated === 1 ? "is" : "are"} marked below. The gate ran against the full text at run time; only what is
+          stored for review was shortened.
+        </p>
+      ) : null}
+
+      {sources.map((p, i) => (
+        <div className="passage" key={i}>
+          <div className="src row" style={{ justifyContent: "space-between" }}>
+            <span>
+              [{i}] {p.source || "unnamed source"}
+            </span>
+            {p.truncated ? (
+              <Badge kind="warn" title="Clipped to the 8 KiB storage cap — the end of this passage is not shown.">
+                truncated
+              </Badge>
+            ) : null}
+          </div>
+          <div className="small">{p.text}</div>
+        </div>
+      ))}
     </>
   );
 }

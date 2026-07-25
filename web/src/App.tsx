@@ -48,6 +48,7 @@ interface Route {
 const ROUTES: Route[] = [
   { pattern: "/agents", render: () => <AgentsPage />, feature: "agents" },
   { pattern: "/agents/new", render: () => <AgentEditorPage /> },
+  { pattern: "/agents/:name/edit", render: (p) => <AgentEditorPage editing={p.name!} />, feature: "agents" },
   { pattern: "/agents/:name", render: (p) => <AgentDetailPage name={p.name!} />, feature: "agents" },
   { pattern: "/runs", render: () => <RunsPage />, feature: "runs" },
   { pattern: "/runs/:id", render: (p) => <RunDetailPage id={p.id!} />, feature: "runs" },

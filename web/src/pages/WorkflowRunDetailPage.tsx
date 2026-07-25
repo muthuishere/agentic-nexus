@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { NexusAbortError, NexusError } from "@agentic-nexus/client";
+import { NexusAbortError, NexusError, NexusReason } from "@agentic-nexus/client";
 import type { WorkflowGraph, WorkflowStep } from "@agentic-nexus/client";
 
 import { Badge, ErrorBox, PageHead, Spinner, StatusBadge, VerdictBadge } from "../components/ui";
@@ -26,20 +26,18 @@ import { Link } from "../lib/router";
  *     watching the continuation means starting a fresh stream, never resuming the
  *     old cursor — resuming the old cursor would skip the new segment's events.
  *
- * AND ONE TRAP, found by driving this page against a real server:
+ * AND ONE FORMER TRAP, worth remembering because this page is why it was found:
  *
- *   `waiting_for` (= `run.waiting_step`) is the STEP ID the run is parked on. But
- *   `POST /resume` matches on the wait node's EVENT NAME — the value of `wait:` in
- *   the definition. For `- id: human` / `wait: approval` those are "human" and
- *   "approval", two different strings. Resuming with the step id answers
- *   **202 "resuming" and then silently does nothing**: the run re-suspends on the
- *   same step, with no error anywhere.
+ *   `waiting_for` (= `run.waiting_step`) is the STEP ID; `POST /resume` matches on
+ *   the wait node's EVENT NAME. For `- id: human` / `wait: approval` those are two
+ *   different strings, and resuming with the step id used to answer 202 and then
+ *   silently do nothing.
  *
- *   So this page resolves the event name from the workflow DEFINITION
- *   (`GET /api/workflows/{name}` — an existing route) by finding the flow node
- *   whose id is the waiting step and reading its `wait` field. It also detects the
- *   silent no-op afterwards and says so, because a 202 that changed nothing is the
- *   worst possible thing to render as success.
+ *   The API now publishes `waiting_event` alongside `waiting_for`, and a mismatched
+ *   resume is a 400 naming both. So this page prefers `waiting_event`, and keeps
+ *   resolving the event from the definition only as a FALLBACK for a server that
+ *   predates the fix — cheap, already tested, and the difference between a working
+ *   resume button and a dead one on an older binary.
  */
 export function WorkflowRunDetailPage({ id }: { id: string }): JSX.Element {
   const { data, error, loading, reload } = useAsync((signal) => nexus.workflowRuns.get(id, { signal }), [id]);
@@ -108,6 +106,7 @@ export function WorkflowRunDetailPage({ id }: { id: string }): JSX.Element {
               id={id}
               workflow={run.workflow}
               waitingStep={data.waiting_for ?? run.waiting_step ?? ""}
+              waitingEvent={data.waiting_event ?? ""}
               onResumed={reload}
             />
           ) : null}
@@ -196,17 +195,24 @@ function ResumePanel({
   id,
   workflow,
   waitingStep,
+  waitingEvent,
   onResumed,
 }: {
   id: string;
   workflow: string;
   waitingStep: string;
+  waitingEvent: string;
   onResumed(): void;
 }): JSX.Element {
-  // The definition is the only place the wait node's EVENT NAME exists; the run
-  // record carries the step id. See the trap in this file's header comment.
-  const def = useAsync((signal) => nexus.workflows.get(workflow, { signal }), [workflow]);
-  const resolvedEvent = waitEventFor(def.data?.graph, waitingStep);
+  // Prefer the event the API states. The definition lookup is the fallback for a
+  // server that predates `waiting_event`; it costs one cached read and keeps the
+  // resume button working there instead of pre-filling the wrong string.
+  const needsFallback = waitingEvent === "";
+  const def = useAsync(
+    (signal) => (needsFallback ? nexus.workflows.get(workflow, { signal }) : Promise.resolve(undefined)),
+    [workflow, needsFallback],
+  );
+  const resolvedEvent = waitingEvent || waitEventFor(def.data?.graph, waitingStep);
 
   const [event, setEvent] = useState("");
   const [touched, setTouched] = useState(false);
@@ -259,16 +265,18 @@ function ResumePanel({
       </p>
       {waitingStep && resolvedEvent && resolvedEvent !== waitingStep ? (
         <p className="small dim">
-          Note the two different names: the API&apos;s <code>waiting_for</code> reports the STEP id (
-          <code className="mono">{waitingStep}</code>), while resume matches the wait node&apos;s EVENT name (
-          <code className="mono">{resolvedEvent}</code>). The event name above was read from the workflow definition,
-          because resuming with the step id is accepted with a 202 and then does nothing at all.
+          The step and the event have different names: <code>waiting_for</code> is the STEP (
+          <code className="mono">{waitingStep}</code>) and resume matches the EVENT (
+          <code className="mono">{resolvedEvent}</code>).{" "}
+          {needsFallback
+            ? "This server does not publish waiting_event, so the event was read from the workflow definition."
+            : "Both come from the API."}
         </p>
       ) : null}
-      {def.data && !resolvedEvent ? (
+      {!resolvedEvent ? (
         <p className="small dim">
-          The definition does not name an event for this step, so the event below could not be pre-filled. Resume matches
-          on the <code>wait:</code> value in the definition, not on the step id.
+          Neither <code>waiting_event</code> nor the definition names an event for this step, so the field below could not
+          be pre-filled. Resume matches the <code>wait:</code> value in the definition, not the step id.
         </p>
       ) : null}
       <div className="stack" style={{ marginTop: 8 }}>
@@ -294,6 +302,15 @@ function ResumePanel({
             <p className="small" style={{ color: "var(--bad)" }}>
               {error}
             </p>
+          ) : error.reason === NexusReason.WrongResumeEvent ? (
+            <div className="notice bad">
+              <h4>That is not the event this run is waiting for</h4>
+              <p className="small">
+                Nothing was delivered and the run is untouched — it is still parked on{" "}
+                <code className="mono">{waitingStep}</code>.
+              </p>
+              <p className="small dim">{error.message}</p>
+            </div>
           ) : (
             <ErrorBox error={error} what="POST resume" />
           )
@@ -301,8 +318,8 @@ function ResumePanel({
         {accepted ? (
           <p className="small">
             Accepted (202). The continuation runs asynchronously and appears on the stream below as a NEW segment — its
-            event ids start again at 1. If this panel is still here after a refresh, the event name did not match any
-            wait node and the resume was a silent no-op — the platform does not report that as an error.
+            event ids start again at 1. An event the run is not waiting on is refused with a 400 naming both, so a 202
+            here means the event matched.
           </p>
         ) : null}
         <div className="row">
