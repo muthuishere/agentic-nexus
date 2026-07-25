@@ -82,6 +82,20 @@ wire them into the server and CLI and land last.
 - [x] 5.4 OTLP export configured (endpoint/headers from env), disabled by default;
       no-op when unset.
 
+**Blocked upstream (verified 2026-07-25, owner-gated):** `agents.Options` /
+`agents.LLMOptions` in toolnexus expose neither `Hooks` nor `OnMetric` — both
+live on `tn.ClientOptions`, which the `agents` package constructs internally.
+So `internal/obs` is complete and tested against its port types, but **no agent
+run emits a span or a metric yet**: the path `internal/runtime` takes
+(`Compiled.Run` → `agents.Agent.Run`) has no seam to attach the bridge to. The
+fix is an upstream change in the toolnexus repo (surface `Hooks` + `OnMetric` on
+`agents.Options`, plumbed to `ClientOptions`), after which wiring is a ~20-line
+adapter inside `internal/runtime`. That change touches a six-language
+byte-parity runtime's SPEC, so it is the owner's call, not this milestone's.
+
+- [ ] 5.5 BLOCKED: attach the bridge + metric sink to real runs once toolnexus
+      surfaces the seam (tracked above; do not close M1 claiming live traces).
+
 ## 6. Self-extension (internal/selfext)
 
 - [x] 6.1 `manage:` manifest key gates which tools an agent gets (agents, skills,

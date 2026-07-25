@@ -98,6 +98,10 @@ in-flight — `openspec/specs/` is populated only at archive.)
   hub→node long-poll relay for non-routable nodes (routable nodes are called direct),
   the React dashboard and TS SDK (M2), LLM-judge scorers and datasets (M3), evented and
   distributed workflow execution plus time-travel (demand-gated, M4).
+- **Known upstream blocker (verified):** toolnexus `agents.Options` exposes no
+  `Hooks`/`OnMetric`, so the observability package cannot attach to real agent
+  runs until that seam exists upstream. M1 ships the tested bridge; live traces
+  wait on an owner-gated toolnexus change. See tasks.md section 5.
 - Risk: this is the milestone where the platform becomes security-critical (the gateway
   holds provider keys). Mitigations are requirements, not intentions — keys env-only,
   tokens scoped, cross-tenant reads 404, every gateway call audited.
