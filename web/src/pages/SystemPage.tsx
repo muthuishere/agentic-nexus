@@ -248,11 +248,6 @@ const GAPS: { missing: string; wanted: string; go: string }[] = [
     wanted: "Runs history; the ops verdict trend and latency over a chosen window",
     go: "store.RunFilter{Agent,Status,Limit} — server pins Limit to 100",
   },
-  {
-    missing: "A route returning an agent's raw agent.yaml text",
-    wanted: "Agent editor: change one key without rebuilding the file from a lossy summary",
-    go: "manifest.Manifest is returned parsed; PUT takes the whole file",
-  },
 ]
 
 /** Gaps that WERE on this list and are now closed. Kept as a record, not a to-do. */
@@ -263,4 +258,5 @@ const CLOSED: { was: string; now: string }[] = [
   { was: "An ownership field on the manifest", now: "managed: ui|code, with an always-present editable flag" },
   { was: "Budget state from the gateway", now: "GET /api/cost/budgets reports limit, spend, burn and window" },
   { was: "waiting_for naming the step but resume needing the event", now: "waiting_event is published; a mismatch is a 400" },
+  { was: "No way to read an agent's raw agent.yaml", now: "GET /api/agents/{name}/manifest returns the file byte for byte" },
 ]

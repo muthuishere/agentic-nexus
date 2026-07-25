@@ -50,7 +50,7 @@ the UI avoids offering a link to a route the server never mounted.
 | `/ui/agents` | `GET /api/agents` |
 | `/ui/agents/:name` | `GET /api/agents/{name}`, `GET /api/runs?agent=`, `POST /api/agents/{name}/runs` (SSE), `GET /api/runs/{id}/stream` |
 | `/ui/agents/new` | `POST /api/agents` |
-| `/ui/agents/:name/edit` | `GET /api/agents/{name}`, `PUT /api/agents/{name}` |
+| `/ui/agents/:name/edit` | `GET /api/agents/{name}/manifest`, `GET /api/agents/{name}`, `PUT /api/agents/{name}` |
 | `/ui/runs` | `GET /api/runs?agent=&status=` |
 | `/ui/runs/:id` | `GET /api/runs/{id}` |
 | `/ui/workflows` | `GET /api/workflows`, `GET /api/workflow-runs?status=` |
@@ -92,14 +92,20 @@ slice, so re-adding the visible rows would under-report spend silently as the
 ledger grows. An unpriced model yields `cost_usd: 0` and the row is still counted —
 that zero is an answer, never a hole to fill with an estimate.
 
-**Editing an agent cannot read the file it replaces.** `PUT /api/agents/{name}`
-takes the whole `agent.yaml`, but no route returns the current text —
-`GET /api/agents/{name}` gives the parsed summary, which omits `tools:`,
-`manage:`, `api:` and every comment. So a manifest rebuilt from it can be missing
-keys the folder really has. The editor states that before you save, lets you edit
-the raw YAML instead, and calls out every removed line in the returned diff
-afterwards. Visible loss, recoverable from git — not a silent one. Edit controls
-are gated on the server's `editable` flag, never on a local reading of `managed`.
+**Editing an agent is a true round-trip.** `PUT /api/agents/{name}` replaces the
+whole `agent.yaml`, so the editor loads the file itself from
+`GET /api/agents/{name}/manifest` — the bytes, comments and all — and raw-YAML
+editing is the primary mode. It never rebuilds the manifest from the parsed
+summary, which is the lossy path that silently deleted `tools:`, `manage:`, `api:`
+and every comment. The form fields are a deliberately read-only view of how the
+server parsed the folder: writing through them would mean regenerating the file
+and dropping whatever they do not cover. Saving an untouched file answers
+`unchanged: true`, which is the round-trip proving itself. Edit controls are gated
+on the server's `editable` flag, never on a local reading of `managed`.
+
+Because the route reads bytes rather than re-serialising, it also works on a folder
+whose latest edit does not compile — the registry keeps the last good parse while
+the editor shows the broken text, which is exactly when someone needs to fix it.
 
 ## Honesty about verdicts
 

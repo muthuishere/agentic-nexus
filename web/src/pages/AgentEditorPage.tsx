@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { NexusError, NexusReason, isEditable } from "@agentic-nexus/client";
-import type { AgentDetail, AgentWriteResult } from "@agentic-nexus/client";
+import type { AgentManifest, AgentWriteResult } from "@agentic-nexus/client";
 
-import { ApiGap, Badge, CopyButton, ErrorBox, PageHead, Spinner } from "../components/ui";
+import { Badge, CopyButton, ErrorBox, PageHead, Spinner } from "../components/ui";
 import { useAsync } from "../lib/hooks";
 import { nexus } from "../lib/nexus";
 import { Link, useRouter } from "../lib/router";
@@ -25,15 +25,15 @@ import { useFeature } from "../App";
  *     something the caller never sent. So the editor writes it, which is also the
  *     folder stating out loud that a UI owns it.
  *
- *  2. **A `PUT` replaces the WHOLE file, and no route returns the current file
- *     text.** `GET /api/agents/{name}` reports the parsed summary — does, model,
- *     grounding, verify, soul files, schedule — but not `tools:`, `manage:`,
- *     `api:` or any comment. A manifest rebuilt from that response can therefore
- *     be missing keys the folder really has, and saving it would delete them. So
- *     this page never silently round-trips: the reconstruction is labelled lossy,
- *     the risk is stated before saving, and the returned diff is shown afterwards
- *     with removed lines called out. Making the loss visible is the honest option
- *     available; the real fix is a route that returns the raw manifest.
+ *  2. **An edit is a TRUE round-trip.** `PUT` replaces the whole file, so the
+ *     editor loads the file itself from `GET /api/agents/{name}/manifest` — the
+ *     bytes, comments and all. It does NOT rebuild the manifest from the parsed
+ *     summary, which is the lossy path that used to silently delete `tools:`,
+ *     `manage:`, `api:` and every comment. Editing raw YAML is therefore the
+ *     primary mode here, not a workaround: what you see is the file, and what you
+ *     save is the file.
+ *
+ *     Creating is different — there is no file yet, so the form composes one.
  */
 
 interface FormState {
@@ -70,15 +70,34 @@ export function AgentEditorPage({ editing }: { editing?: string } = {}): JSX.Ele
     [editing],
   );
 
+  // Editing starts from the FILE, not from the parsed summary.
+  const source = useAsync(
+    (signal) => (editing ? nexus.agents.manifest(editing, { signal }) : Promise.resolve(undefined)),
+    [editing],
+  );
+
   const [form, setForm] = useState<FormState>(EMPTY);
   const [soul, setSoul] = useState("Be brief. Answer from the documents you are given, and say when you cannot.\n");
-  /** Raw-YAML mode: the only way to set keys the form does not cover. */
+  /**
+   * The manifest text being edited. When editing, it is seeded from the file and
+   * IS the thing that gets saved; the form fields below are conveniences that
+   * rewrite it. When creating, undefined means "use what the form composes".
+   */
   const [raw, setRaw] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<NexusError | string | undefined>(undefined);
   const [result, setResult] = useState<AgentWriteResult | undefined>(undefined);
 
-  // Seed the form from the parsed summary when editing.
+  // Seed the editable text from the file exactly once it arrives. Re-seeding on
+  // every render would fight the operator's typing.
+  useEffect(() => {
+    if (source.data && raw === undefined) setRaw(source.data.manifest);
+    // Intentionally keyed on source.data alone: including `raw` would re-run this
+    // on every keystroke, and the guard above already makes it seed exactly once.
+  }, [source.data, raw]);
+
+  // The form fields mirror the parsed summary, so an operator can nudge a common
+  // key without hand-editing YAML. They are a VIEW: the file is what saves.
   useEffect(() => {
     const d = existing.data;
     if (!d) return;
@@ -97,8 +116,10 @@ export function AgentEditorPage({ editing }: { editing?: string } = {}): JSX.Ele
 
   const slug = useMemo(() => (isEdit ? editing! : slugify(form.name)), [isEdit, editing, form.name]);
   const built = useMemo(() => buildManifest(form), [form]);
-  const manifest = raw ?? built;
-  const editable = isEdit ? isEditable(existing.data?.agent) : true;
+  // When editing, the file's bytes are the default; when creating, the form's.
+  const manifest = raw ?? (isEdit ? "" : built);
+  const editable = isEdit ? isEditable(source.data ?? existing.data?.agent) : true;
+  const dirty = isEdit && source.data !== undefined && raw !== undefined && raw !== source.data.manifest;
 
   const save = useCallback(async () => {
     setError(undefined);
@@ -143,25 +164,34 @@ export function AgentEditorPage({ editing }: { editing?: string } = {}): JSX.Ele
         </div>
       ) : null}
 
-      {existing.loading && !existing.data ? <Spinner /> : null}
+      {(existing.loading || source.loading) && !source.data ? <Spinner label="Reading the manifest…" /> : null}
       {existing.error ? <ErrorBox error={existing.error} what={`GET /api/agents/${editing}`} /> : null}
+      {source.error ? <ErrorBox error={source.error} what={`GET /api/agents/${editing}/manifest`} /> : null}
 
-      {isEdit && existing.data && !editable ? (
+      {isEdit && (source.data || existing.data) && !editable ? (
         <div className="notice bad">
           <h4>
-            This folder is repository-owned (<code>managed: {existing.data.agent.managed}</code>)
+            This folder is repository-owned (
+            <code>managed: {source.data?.managed || existing.data?.agent.managed}</code>)
           </h4>
           <p className="small">
             The server reports <code>editable: false</code>, so it will refuse a write with a 409. That is not a
             permissions problem and no token can override it — the folder is edited in git, at{" "}
-            <code className="mono">{existing.data.dir}</code>.
+            <code className="mono">{existing.data?.dir ?? source.data?.path}</code>.
           </p>
         </div>
       ) : null}
 
-      {isEdit && editable ? <LossWarning detail={existing.data} /> : null}
+      {isEdit && editable && source.data ? <RoundTripNote source={source.data} dir={existing.data?.dir} /> : null}
 
       <div className="stack">
+        {isEdit ? (
+          <p className="small dim" style={{ margin: 0 }}>
+            The fields below are a READ-ONLY view of how the server parsed this folder — they are shown so you can see
+            what the platform believes, and they are not editable because writing through them would mean regenerating
+            the file and dropping whatever they do not cover. Edit the YAML further down; that is the file.
+          </p>
+        ) : null}
         <div className="card stack">
           <div className="row">
             <label style={{ flex: "1 1 180px" }}>
@@ -180,7 +210,7 @@ export function AgentEditorPage({ editing }: { editing?: string } = {}): JSX.Ele
                 value={form.does}
                 onChange={(e) => setForm((f) => ({ ...f, does: e.target.value }))}
                 placeholder="answers support questions from the docs"
-                disabled={!editable}
+                disabled={!editable || isEdit}
               />
             </label>
           </div>
@@ -196,7 +226,7 @@ export function AgentEditorPage({ editing }: { editing?: string } = {}): JSX.Ele
               <select
                 value={form.provider}
                 onChange={(e) => setForm((f) => ({ ...f, provider: e.target.value }))}
-                disabled={!editable}
+                disabled={!editable || isEdit}
               >
                 <option value="">platform default</option>
                 <option value="openai">openai</option>
@@ -210,7 +240,7 @@ export function AgentEditorPage({ editing }: { editing?: string } = {}): JSX.Ele
                 onChange={(e) => setForm((f) => ({ ...f, model: e.target.value }))}
                 placeholder="(inherit)"
                 spellCheck={false}
-                disabled={!editable}
+                disabled={!editable || isEdit}
               />
             </label>
             <label style={{ flex: "0 1 120px" }}>
@@ -219,7 +249,7 @@ export function AgentEditorPage({ editing }: { editing?: string } = {}): JSX.Ele
                 value={form.maxTurns}
                 onChange={(e) => setForm((f) => ({ ...f, maxTurns: e.target.value.replace(/\D/g, "") }))}
                 placeholder="(unset)"
-                disabled={!editable}
+                disabled={!editable || isEdit}
               />
             </label>
           </div>
@@ -230,7 +260,7 @@ export function AgentEditorPage({ editing }: { editing?: string } = {}): JSX.Ele
               <select
                 value={form.verify}
                 onChange={(e) => setForm((f) => ({ ...f, verify: e.target.value }))}
-                disabled={!editable}
+                disabled={!editable || isEdit}
               >
                 <option value="off">off — no grounding check</option>
                 <option value="annotate">annotate — flag unsupported claims</option>
@@ -242,7 +272,7 @@ export function AgentEditorPage({ editing }: { editing?: string } = {}): JSX.Ele
                 type="checkbox"
                 checked={form.docs}
                 onChange={(e) => setForm((f) => ({ ...f, docs: e.target.checked }))}
-                disabled={!editable}
+                disabled={!editable || isEdit}
               />
               Ground on this folder&apos;s <code>docs/</code>
             </label>
@@ -263,7 +293,7 @@ export function AgentEditorPage({ editing }: { editing?: string } = {}): JSX.Ele
                 onChange={(e) => setForm((f) => ({ ...f, cron: e.target.value }))}
                 placeholder="0 9 * * *"
                 spellCheck={false}
-                disabled={!editable}
+                disabled={!editable || isEdit}
               />
             </label>
             <label style={{ flex: "2 1 260px" }}>
@@ -272,7 +302,7 @@ export function AgentEditorPage({ editing }: { editing?: string } = {}): JSX.Ele
                 value={form.cronPrompt}
                 onChange={(e) => setForm((f) => ({ ...f, cronPrompt: e.target.value }))}
                 placeholder="what to do on each tick"
-                disabled={!editable}
+                disabled={!editable || isEdit}
               />
             </label>
           </div>
@@ -293,29 +323,38 @@ export function AgentEditorPage({ editing }: { editing?: string } = {}): JSX.Ele
         ) : null}
 
         <h2>
-          agents/{slug || "<name>"}/agent.yaml
-          {raw !== undefined ? (
+          {isEdit && source.data ? source.data.path : `agents/${slug || "<name>"}/agent.yaml`}
+          {dirty ? (
             <>
               {" "}
-              <Badge kind="warn">edited by hand</Badge>
+              <Badge kind="warn">unsaved changes</Badge>
             </>
           ) : null}
         </h2>
+        {isEdit ? (
+          <p className="small dim" style={{ marginTop: 0 }}>
+            This is the file. Saving replaces it with exactly what is in this box.
+          </p>
+        ) : null}
         <textarea
           rows={Math.max(8, manifest.split("\n").length + 1)}
           value={manifest}
           spellCheck={false}
-          disabled={!editable}
+          disabled={!editable || (isEdit && !source.data)}
           onChange={(e) => setRaw(e.target.value)}
         />
         <div className="row">
           <CopyButton text={manifest} label="Copy agent.yaml" />
-          {raw !== undefined ? (
+          {isEdit ? (
+            <button disabled={!dirty} onClick={() => setRaw(source.data?.manifest)}>
+              Revert to the file on disk
+            </button>
+          ) : raw !== undefined ? (
             <button onClick={() => setRaw(undefined)}>Revert to the form&apos;s version</button>
           ) : (
             <span className="small dim">
-              Editing this box directly is supported — it is the only way to set keys the form does not cover (
-              <code>tools</code>, <code>manage</code>, <code>api</code>).
+              Editing this box directly is supported — it is how you set keys the form does not cover (<code>tools</code>,{" "}
+              <code>manage</code>, <code>api</code>).
             </span>
           )}
         </div>
@@ -335,7 +374,7 @@ export function AgentEditorPage({ editing }: { editing?: string } = {}): JSX.Ele
         <div className="row">
           <button
             className="primary"
-            disabled={busy || !writeOn || !editable || !slug || manifest.trim() === ""}
+            disabled={busy || !writeOn || !editable || !slug || manifest.trim() === "" || (isEdit && !source.data)}
             onClick={() => void save()}
           >
             {busy ? "Writing…" : isEdit ? "Save to the folder" : "Create the folder"}
@@ -353,31 +392,27 @@ export function AgentEditorPage({ editing }: { editing?: string } = {}): JSX.Ele
 }
 
 /**
- * LossWarning is the honest half of editing a file this page cannot read.
+ * RoundTripNote states what is being edited: the file, not a reconstruction.
  *
- * It names exactly which keys the API does not report, because those are precisely
- * the ones a save built from the form would delete.
+ * The previous version of this page had to warn that saving could DELETE keys the
+ * API did not report. That warning is gone because the cause is gone — the editor
+ * now loads the real bytes — and leaving a scary note in place after the risk was
+ * removed would be its own kind of dishonesty.
  */
-function LossWarning({ detail }: { detail: AgentDetail | undefined }): JSX.Element {
+function RoundTripNote({ source, dir }: { source: AgentManifest; dir?: string }): JSX.Element {
   return (
-    <div className="notice warn">
-      <h4>A save replaces the whole file, and this page cannot read the current one</h4>
+    <div className="notice info">
+      <h4>Editing the file itself</h4>
       <p className="small">
-        <code>GET /api/agents/{"{name}"}</code> returns the PARSED summary — does, model, grounding, verifier, soul files
-        and schedule — but not <code>tools:</code>, <code>manage:</code>, <code>api:</code>, <code>budget:</code> or any
-        comment. The manifest below was rebuilt from what the API does report, so if the folder declares any of those,
-        saving this text <strong>deletes them</strong>.
+        This is <code className="mono">{dir ? `${dir}/agent.yaml` : source.path}</code> byte for byte, read from{" "}
+        <code>GET /api/agents/{"{name}"}/manifest</code> — comments, <code>tools:</code>, <code>manage:</code> and{" "}
+        <code>api:</code> included. A save replaces the whole file with what is in the box, so anything you leave alone
+        stays exactly as it is.
       </p>
-      <p className="small">
-        Before saving: either edit the YAML box directly to restate everything the folder has, or check the diff in the
-        response afterwards — it lists every removed line, so a loss is visible and recoverable from git rather than
-        silent.
+      <p className="small dim">
+        The form fields below are a convenience for the common keys: changing one rewrites the YAML above the fold. For
+        anything else, edit the text directly — that is the primary way to work here.
       </p>
-      {detail ? (
-        <p className="small dim">
-          The file is at <code className="mono">{detail.dir}/agent.yaml</code> if you want to copy it in first.
-        </p>
-      ) : null}
     </div>
   );
 }
@@ -422,19 +457,14 @@ function WriteError({ error, name }: { error: NexusError; name: string }): JSX.E
 
 /** WriteResult shows what actually landed: the diff, the commit, and any caveat. */
 function WriteResult({ result }: { result: AgentWriteResult }): JSX.Element {
-  const removals = (result.diff ?? "")
-    .split("\n")
-    .filter((l) => l.startsWith("-") && !l.startsWith("---"))
-    .map((l) => l.slice(1).trim())
-    .filter((l) => l.length > 0);
-
   if (result.unchanged) {
     return (
       <div className="notice info">
         <h4>Nothing to write — the folder already says exactly this</h4>
         <p className="small">
           The submitted manifest was byte-identical to the file on disk, so the server made no change. That is a success,
-          not a failure.
+          not a failure — and when editing, it is what you get by saving without touching anything, which is the
+          round-trip proving itself.
         </p>
       </div>
     );
@@ -469,22 +499,12 @@ function WriteResult({ result }: { result: AgentWriteResult }): JSX.Element {
         </p>
       ) : null}
 
-      {removals.length > 0 ? (
-        <>
-          <p className="small" style={{ color: "var(--warn)" }}>
-            This write REMOVED {removals.length} line{removals.length === 1 ? "" : "s"}. If any of them were keys you did
-            not mean to drop, restore them from git.
-          </p>
-          <div className="statuses">
-            {removals.slice(0, 12).map((l, i) => (
-              <span key={i}>− {l}</span>
-            ))}
-          </div>
-        </>
-      ) : null}
-
+      {/* The diff is shown because a write you cannot see is a write you cannot
+          trust. It is no longer accompanied by a "these lines were removed"
+          warning: the editor starts from the real file, so a removal here is
+          something the operator typed, not something the page dropped for them. */}
       {result.diff ? (
-        <details style={{ marginTop: 6 }}>
+        <details style={{ marginTop: 6 }} open>
           <summary className="small dim">Diff</summary>
           <pre style={{ marginTop: 6 }}>{result.diff}</pre>
         </details>
@@ -536,11 +556,6 @@ function ShellFallback({
         <p className="dim small">Name the agent to get the command.</p>
       )}
 
-      <ApiGap needs="a route that returns an agent's raw agent.yaml text">
-        <code>GET /api/agents/{"{name}"}</code> returns the parsed summary, so a client that wants to change one key has to
-        rebuild the whole file from a lossy projection of it (see the warning shown when editing). Returning the raw
-        manifest — or accepting a partial patch — would remove the last sharp edge on this page.
-      </ApiGap>
     </>
   );
 }
