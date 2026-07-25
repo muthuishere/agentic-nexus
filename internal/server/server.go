@@ -14,16 +14,24 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"sync"
 	"time"
 
 	"github.com/muthuishere/agentic-nexus/internal/authz"
 	"github.com/muthuishere/agentic-nexus/internal/discovery"
 	"github.com/muthuishere/agentic-nexus/internal/executor"
+	"github.com/muthuishere/agentic-nexus/internal/obs"
+	"github.com/muthuishere/agentic-nexus/internal/steps"
 	"github.com/muthuishere/agentic-nexus/internal/store"
 	"github.com/muthuishere/agentic-nexus/internal/stream"
+	"github.com/muthuishere/agentic-nexus/internal/workflow"
 )
 
 // Server wires the platform API.
+//
+// Every field beyond the M0 core is optional: a zero value means the feature it
+// enables is simply not mounted or answers 503. That is deliberate — the CLI
+// wires these in stages, and a half-wired server must degrade, never panic.
 type Server struct {
 	Registry *discovery.Registry
 	Executor *executor.Executor
@@ -35,7 +43,40 @@ type Server struct {
 	// Passthrough is the base URL of the loopback toolnexus Serve instance
 	// ("" ⇒ passthrough routes 503).
 	Passthrough string
-	Logf        func(format string, args ...any)
+
+	// ---- M1 ----
+
+	// Workflows is the compiled workflow set (nil ⇒ workflow routes 503).
+	Workflows *workflow.Registry
+	// Engine executes workflow graphs durably (nil ⇒ workflow routes 503).
+	Engine *workflow.Engine
+	// Steps is the step invoker the engine runs on. The server does not call it
+	// directly; it is held here so one place owns the whole workflow wiring.
+	Steps *steps.Runner
+
+	// Metrics serves the Prometheus page (nil ⇒ /metrics 503).
+	Metrics *obs.Metrics
+	// MetricsPublic exposes /metrics without a token. Off by default: the page
+	// carries tenant, agent and token-id labels, so it is read-scoped until an
+	// operator explicitly opts out.
+	MetricsPublic bool
+
+	// Policies is the per-tenant policy layer of request-context DI (design D5).
+	Policies map[string]TenantPolicy
+	// Defaults is the platform floor of that same resolution.
+	Defaults RunDefaults
+
+	// Getenv resolves webhook shared secrets by env var NAME (nil ⇒ os.Getenv).
+	// A secret VALUE never appears in a manifest, a log, or this struct.
+	Getenv func(string) string
+	// Now is injectable for the public-route rate limiter (nil ⇒ time.Now).
+	Now func() time.Time
+
+	Logf func(format string, args ...any)
+
+	// limiters holds one token bucket per public custom route.
+	limitersOnce sync.Once
+	limiters     *rateLimiters
 }
 
 func (s *Server) logf(format string, args ...any) {
@@ -142,6 +183,24 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/schedules", s.auth(authz.ScopeRead, false, http.HandlerFunc(s.listSchedules)))
 	mux.Handle("POST /api/schedules", s.auth(authz.ScopeWrite, false, http.HandlerFunc(s.createSchedule)))
 	mux.Handle("DELETE /api/schedules/{id}", s.auth(authz.ScopeWrite, false, http.HandlerFunc(s.deleteSchedule)))
+
+	// Workflow API (task 7.1). Definitions are read-scoped; starting or
+	// resuming a run is run-scoped, exactly like an agent run.
+	mux.Handle("GET /api/workflows", s.auth(authz.ScopeRead, false, http.HandlerFunc(s.listWorkflows)))
+	mux.Handle("GET /api/workflows/{name}", s.auth(authz.ScopeRead, false, http.HandlerFunc(s.getWorkflow)))
+	mux.Handle("POST /api/workflows/{name}/runs", s.auth(authz.ScopeRun, false, http.HandlerFunc(s.startWorkflowRun)))
+	mux.Handle("GET /api/workflow-runs", s.auth(authz.ScopeRead, false, http.HandlerFunc(s.listWorkflowRuns)))
+	mux.Handle("GET /api/workflow-runs/{id}", s.auth(authz.ScopeRead, false, http.HandlerFunc(s.getWorkflowRun)))
+	mux.Handle("GET /api/workflow-runs/{id}/stream", s.auth(authz.ScopeRead, false, http.HandlerFunc(s.streamWorkflowRun)))
+	mux.Handle("POST /api/workflow-runs/{id}/resume", s.auth(authz.ScopeRun, false, http.HandlerFunc(s.resumeWorkflowRun)))
+
+	mux.Handle("GET /api/routes", s.auth(authz.ScopeRead, false, http.HandlerFunc(s.listRoutes)))
+
+	// Metrics (task 7.3): read-scoped unless an operator opts into public.
+	mux.Handle("GET /metrics", s.metricsHandler())
+
+	// Folder-declared custom routes (task 7.5) under the reserved namespace.
+	s.mountCustomRoutes(mux)
 
 	// A2A/MCP passthrough (toolnexus Toolkit.Serve on loopback).
 	proxy := s.passthroughHandler()
@@ -304,40 +363,12 @@ func (s *Server) streamRun(w http.ResponseWriter, r *http.Request) {
 	s.serveSSE(w, r, run, after)
 }
 
-// serveSSE frames a run's events (replay after cursor, then live tail).
+// serveSSE frames a run's events (replay after cursor, then live tail). Every
+// SSE route in the platform goes through stream.Serve, so agent runs and
+// workflow runs share one framer, one set of anti-buffering headers, and one
+// heartbeat/reconnect policy.
 func (s *Server) serveSSE(w http.ResponseWriter, r *http.Request, run *stream.Run, after uint64) {
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
-
-	replay, live, cancel := run.Subscribe(after)
-	defer cancel()
-	for _, ev := range replay {
-		stream.WriteSSE(w, ev)
-	}
-	flusher.Flush()
-	if live == nil {
-		return
-	}
-	ctx := r.Context()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case ev, ok := <-live:
-			if !ok {
-				return
-			}
-			stream.WriteSSE(w, ev)
-			flusher.Flush()
-		}
-	}
+	stream.Serve(w, r, run, after, stream.ServeOptions{})
 }
 
 // ---- schedules ----

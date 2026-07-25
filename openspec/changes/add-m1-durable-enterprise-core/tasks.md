@@ -110,7 +110,7 @@ byte-parity runtime's SPEC, so it is the owner's call, not this milestone's.
 
 ## 7. Server: routes, custom API, request-context DI (internal/server)
 
-- [ ] 7.1 Workflow API: list/get definitions, start run, get run, SSE stream,
+- [x] 7.1 Workflow API: list/get definitions, start run, get run, SSE stream,
       resume-with-event; reuses the M0 stream ring.
 - [ ] 7.2 Fleet + hub routes mounted when hub mode is enabled.
 - [ ] 7.3 `/metrics` route (read scope or explicitly public per config).
