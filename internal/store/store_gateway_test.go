@@ -1,6 +1,7 @@
 package store
 
 import (
+	"sync"
 	"testing"
 	"time"
 )
@@ -13,7 +14,10 @@ func gatewayCases() []storeCase {
 		{"budget usage accumulates", caseBudgetUsageAccumulates},
 		{"budget window resets", caseBudgetWindowResets},
 		{"budget scopes are independent", caseBudgetScopes},
+		{"gateway budget counters are keyed by window", caseGatewayBudgetUsage},
+		{"gateway budget charges accumulate atomically", caseGatewayBudgetConcurrentCharge},
 		{"llm cache hit miss and expiry", caseLLMCache},
+		{"llm cache expiry honours a caller clock", caseLLMCacheCallerClock},
 	}
 }
 
@@ -113,9 +117,10 @@ func caseGatewayAuditNoCredential(t *testing.T, f *fixture) {
 	}
 	want := map[string]bool{
 		"id": true, "tenant": true, "token_id": true, "agent": true, "node": true,
-		"dialect": true, "requested_model": true, "model": true, "outcome": true,
-		"reason": true, "status_code": true, "attempts": true, "prompt_tokens": true,
-		"completion_tokens": true, "cost_usd": true, "cache_hit": true,
+		"dialect": true, "path": true, "requested_model": true, "model": true,
+		"outcome": true, "reason": true, "status_code": true, "attempts": true,
+		"budget_subject": true, "prompt_tokens": true, "completion_tokens": true,
+		"total_tokens": true, "cost_usd": true, "cache_hit": true, "streamed": true,
 		"latency_ms": true, "at": true,
 	}
 	found := map[string]bool{}
@@ -281,7 +286,9 @@ func caseLLMCache(t *testing.T, f *fixture) {
 		t.Fatalf("cold miss: ok=%v err=%v", ok, err)
 	}
 	e := CacheEntry{Key: "k1", Model: "gpt-x", Response: `{"choices":[]}`,
-		PromptTokens: 10, CompletionTokens: 5, CreatedAt: now, ExpiresAt: now.Add(10 * time.Minute)}
+		Status: 200, ContentType: "application/json",
+		PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15,
+		CreatedAt: now, ExpiresAt: now.Add(10 * time.Minute)}
 	if err := s.PutLLMCache(e); err != nil {
 		t.Fatalf("put: %v", err)
 	}
@@ -291,6 +298,9 @@ func caseLLMCache(t *testing.T, f *fixture) {
 	}
 	if got.Response != `{"choices":[]}` || got.Model != "gpt-x" || got.PromptTokens != 10 {
 		t.Fatalf("entry: %+v", got)
+	}
+	if got.Status != 200 || got.ContentType != "application/json" || got.TotalTokens != 15 {
+		t.Fatalf("a cached response is a status + content type + body: %+v", got)
 	}
 	// Overwriting the same key replaces the entry, never duplicates it.
 	e.Response = `{"choices":[1]}`
@@ -316,4 +326,142 @@ func caseLLMCache(t *testing.T, f *fixture) {
 	if n, err := s.PurgeExpiredLLMCache(); err != nil || n != 0 {
 		t.Fatalf("second purge: n=%d err=%v", n, err)
 	}
+}
+
+// caseGatewayBudgetUsage pins design D4's counter model: the GATEWAY owns window
+// arithmetic, so a counter is keyed by the window it belongs to and a reset is
+// simply a different key — never a sweeper, and never a forgiven charge.
+func caseGatewayBudgetUsage(t *testing.T, f *fixture) {
+	s := f.open(t)
+	w0 := time.Date(2026, 7, 24, 12, 0, 0, 0, time.UTC)
+	w1 := w0.Add(time.Hour)
+
+	if _, ok, err := s.GatewayBudgetUsage(BudgetScopeToken, "acme", "digest-1", w0); err != nil || ok {
+		t.Fatalf("cold read: ok=%v err=%v", ok, err)
+	}
+	charges := []struct {
+		scope, tenant, subject string
+		window                 time.Time
+		delta                  GatewayUsage
+	}{
+		{BudgetScopeToken, "acme", "digest-1", w0, GatewayUsage{Requests: 1, Tokens: 100, CostUSD: 0.01}},
+		{BudgetScopeToken, "acme", "digest-1", w0, GatewayUsage{Requests: 1, Tokens: 50, CostUSD: 0.02}},
+		{BudgetScopeToken, "acme", "digest-1", w1, GatewayUsage{Requests: 1, Tokens: 7, CostUSD: 0.5}},
+		{BudgetScopeToken, "other", "digest-1", w0, GatewayUsage{Requests: 1, Tokens: 3, CostUSD: 0.3}},
+		{BudgetScopeAgent, "acme", "reviewer", w0, GatewayUsage{Requests: 1, Tokens: 9, CostUSD: 0.09}},
+	}
+	for i, c := range charges {
+		if err := s.ChargeGatewayBudget(c.scope, c.tenant, c.subject, c.window, c.delta); err != nil {
+			t.Fatalf("charge %d: %v", i, err)
+		}
+	}
+	reads := []struct {
+		name                   string
+		scope, tenant, subject string
+		window                 time.Time
+		want                   GatewayUsage
+	}{
+		{"same window accumulates", BudgetScopeToken, "acme", "digest-1", w0,
+			GatewayUsage{Requests: 2, Tokens: 150, CostUSD: 0.03}},
+		{"next window starts clean", BudgetScopeToken, "acme", "digest-1", w1,
+			GatewayUsage{Requests: 1, Tokens: 7, CostUSD: 0.5}},
+		{"another tenant is a different counter", BudgetScopeToken, "other", "digest-1", w0,
+			GatewayUsage{Requests: 1, Tokens: 3, CostUSD: 0.3}},
+		{"another scope is a different counter", BudgetScopeAgent, "acme", "reviewer", w0,
+			GatewayUsage{Requests: 1, Tokens: 9, CostUSD: 0.09}},
+	}
+	for _, tc := range reads {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok, err := s.GatewayBudgetUsage(tc.scope, tc.tenant, tc.subject, tc.window)
+			if err != nil || !ok {
+				t.Fatalf("read: ok=%v err=%v", ok, err)
+			}
+			if got.Requests != tc.want.Requests || got.Tokens != tc.want.Tokens ||
+				!almostEqual(got.CostUSD, tc.want.CostUSD) {
+				t.Fatalf("usage = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+	// An unknown scope is rejected, never interpolated.
+	if err := s.ChargeGatewayBudget("bogus", "acme", "x", w0, GatewayUsage{Requests: 1}); err == nil {
+		t.Fatal("unknown gateway budget scope must be rejected")
+	}
+	if _, _, err := s.GatewayBudgetUsage("bogus", "acme", "x", w0); err == nil {
+		t.Fatal("unknown gateway budget scope must be rejected on read too")
+	}
+}
+
+// caseGatewayBudgetConcurrentCharge is the reason Charge is one statement: the
+// gateway charges concurrently, and a read-modify-write would lose calls.
+func caseGatewayBudgetConcurrentCharge(t *testing.T, f *fixture) {
+	s := f.open(t)
+	w0 := time.Date(2026, 7, 24, 12, 0, 0, 0, time.UTC)
+	const n = 40
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- s.ChargeGatewayBudget(BudgetScopeToken, "acme", "digest-1", w0,
+				GatewayUsage{Requests: 1, Tokens: 10, CostUSD: 0.001})
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent charge: %v", err)
+		}
+	}
+	got, ok, err := s.GatewayBudgetUsage(BudgetScopeToken, "acme", "digest-1", w0)
+	if err != nil || !ok {
+		t.Fatalf("read: ok=%v err=%v", ok, err)
+	}
+	if got.Requests != n || got.Tokens != 10*n {
+		t.Fatalf("usage = %+v, want %d requests / %d tokens", got, n, 10*n)
+	}
+}
+
+// caseLLMCacheCallerClock covers the consumer that carries its own clock (the
+// gateway passes the request timestamp): expiry is still enforced on the read.
+func caseLLMCacheCallerClock(t *testing.T, f *fixture) {
+	s := f.open(t)
+	// The store clock is deliberately parked in the past, so a pass here can only
+	// come from the caller's clock being honoured.
+	stored := time.Date(2026, 7, 24, 13, 0, 0, 0, time.UTC)
+	s.SetClock(func() time.Time { return stored })
+	if err := s.PutLLMCache(CacheEntry{Key: "k1", Response: "body", Status: 200,
+		CreatedAt: stored, ExpiresAt: stored.Add(time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name string
+		now  time.Time
+		want bool
+	}{
+		{"live at the caller's now", stored.Add(30 * time.Second), true},
+		{"expired at the caller's now", stored.Add(2 * time.Minute), false},
+		{"exactly at expiry is expired", stored.Add(time.Minute), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, ok, err := s.GetLLMCacheAt("k1", tc.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ok != tc.want {
+				t.Fatalf("hit = %v, want %v", ok, tc.want)
+			}
+		})
+	}
+}
+
+// almostEqual compares accumulated float money without pinning FP noise.
+func almostEqual(a, b float64) bool {
+	d := a - b
+	if d < 0 {
+		d = -d
+	}
+	return d < 1e-9
 }

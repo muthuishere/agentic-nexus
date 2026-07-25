@@ -3,7 +3,12 @@ package store
 // Fleet partitions: nodes, their rosters, and the run receipts they report
 // (M1 design D6 / ADR 0002).
 //
-// Two shapes matter to callers:
+// Four shapes matter to callers:
+//   - a node's identity is (tenant, name) — unique per tenant only, never
+//     globally; `id` is a surrogate integer key the platform mints, which is what
+//     internal/hub's Registry contract passes around;
+//   - a node call is authenticated by NodeByTokenHash: only the sha256 DIGEST of
+//     the per-node token is ever stored (migration 0006);
 //   - liveness is computed on the READ, from last_seen against the store's
 //     injected clock (SetClock) — there is no sweeper goroutine to run or to
 //     forget to start, and a node that goes quiet keeps all its history;
@@ -22,7 +27,7 @@ import (
 // the token value itself is returned to the node once at enrolment and never
 // stored.
 type Node struct {
-	ID         string    `json:"id"`
+	ID         int64     `json:"id"`
 	Tenant     string    `json:"tenant,omitempty"`
 	Name       string    `json:"name"`
 	Version    string    `json:"version,omitempty"`
@@ -35,10 +40,13 @@ type Node struct {
 
 // NodeAgent is one entry of a node's roster.
 type NodeAgent struct {
-	NodeID       string    `json:"node_id"`
+	NodeID       int64     `json:"node_id"`
 	Name         string    `json:"name"`
+	Kind         string    `json:"kind,omitempty"` // node | a2a | skill
+	URL          string    `json:"url,omitempty"`
 	Description  string    `json:"description,omitempty"`
 	ManifestHash string    `json:"manifest_hash,omitempty"`
+	Labels       string    `json:"labels,omitempty"` // opaque JSON
 	UpdatedAt    time.Time `json:"updated_at"`
 }
 
@@ -49,25 +57,30 @@ type NodeStatus struct {
 	Age    time.Duration `json:"age"` // how long since last_seen, at read time
 }
 
-// NodeRun is one run receipt ingested from a node.
+// NodeRun is one run receipt ingested from a node. ID is the store's own key;
+// ReceiptID is the reporter's OPTIONAL idempotency key (empty ⇒ append-only).
 type NodeRun struct {
-	ID         string     `json:"id"`
-	NodeID     string     `json:"node_id,omitempty"`
+	ID         int64      `json:"id"`
+	ReceiptID  string     `json:"receipt_id,omitempty"`
+	NodeID     int64      `json:"node_id,omitempty"`
 	Tenant     string     `json:"tenant,omitempty"`
 	Agent      string     `json:"agent"`
+	Workflow   string     `json:"workflow,omitempty"`
 	Status     string     `json:"status"`
 	Prompt     string     `json:"prompt,omitempty"`
 	Answer     string     `json:"answer,omitempty"`
 	Verdict    string     `json:"verdict,omitempty"`
+	Receipt    string     `json:"receipt,omitempty"` // opaque JSON the node reported
 	Tokens     int        `json:"tokens"`
 	StartedAt  time.Time  `json:"started_at"`
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
+	ReportedAt time.Time  `json:"reported_at"`
 }
 
 // NodeRunFilter narrows ListNodeRuns; zero values mean "no filter".
 type NodeRunFilter struct {
 	Tenant string
-	NodeID string
+	NodeID int64
 	Agent  string
 	Status string
 	Limit  int
@@ -75,25 +88,78 @@ type NodeRunFilter struct {
 
 const nodeCols = `id, tenant, name, version, addr, token_hash, labels, enrolled_at, last_seen`
 
-// UpsertNode enrols (or re-enrols) a node. Re-enrolment is idempotent and
-// refreshes last_seen — enrolment doubles as a heartbeat — while enrolled_at
-// keeps the first value.
-func (s *Store) UpsertNode(n Node) error {
-	_, err := s.exec(`
-INSERT INTO nodes (`+nodeCols+`)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT (id) DO UPDATE SET
-	tenant = excluded.tenant, name = excluded.name, version = excluded.version,
-	addr = excluded.addr, token_hash = excluded.token_hash, labels = excluded.labels,
-	last_seen = excluded.last_seen`,
-		n.ID, n.Tenant, n.Name, n.Version, n.Addr, n.TokenHash, n.Labels,
-		ts(n.EnrolledAt), ts(n.LastSeen))
-	return err
+// UpsertNode enrols (or re-enrols) a node, keyed by its real identity
+// (tenant, name). Re-enrolment is idempotent and refreshes last_seen —
+// enrolment doubles as a heartbeat — while enrolled_at and the surrogate id keep
+// their first values. An EMPTY incoming Version/Addr/Labels/TokenHash leaves the
+// stored value alone, so a heartbeat-shaped re-enrol cannot erase what the node
+// reported earlier (and cannot wipe a minted token digest).
+//
+// It returns the stored row and whether this call created it.
+func (s *Store) UpsertNode(n Node) (Node, bool, error) {
+	if n.Name == "" {
+		return Node{}, false, errors.New("node name is required (identity is (tenant, name))")
+	}
+	if n.LastSeen.IsZero() {
+		n.LastSeen = s.now()
+	}
+	if n.EnrolledAt.IsZero() {
+		n.EnrolledAt = n.LastSeen
+	}
+	var (
+		stored  Node
+		created bool
+	)
+	err := s.inTx(func(w *txw) error {
+		cur, err := scanNode(w.queryRow(`SELECT `+nodeCols+` FROM nodes WHERE tenant=? AND name=?`,
+			n.Tenant, n.Name))
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			id, err := w.insertReturningID(`
+INSERT INTO nodes (tenant, name, version, addr, token_hash, labels, enrolled_at, last_seen)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+				n.Tenant, n.Name, n.Version, n.Addr, n.TokenHash, n.Labels,
+				ts(n.EnrolledAt), ts(n.LastSeen))
+			if err != nil {
+				return err
+			}
+			stored, created = n, true
+			stored.ID = id
+			return nil
+		case err != nil:
+			return err
+		}
+		merged := cur
+		merged.LastSeen = n.LastSeen
+		for _, f := range []struct {
+			dst *string
+			src string
+		}{
+			{&merged.Version, n.Version}, {&merged.Addr, n.Addr},
+			{&merged.TokenHash, n.TokenHash}, {&merged.Labels, n.Labels},
+		} {
+			if f.src != "" {
+				*f.dst = f.src
+			}
+		}
+		if _, err := w.exec(`
+UPDATE nodes SET version=?, addr=?, token_hash=?, labels=?, last_seen=? WHERE id=?`,
+			merged.Version, merged.Addr, merged.TokenHash, merged.Labels,
+			ts(merged.LastSeen), merged.ID); err != nil {
+			return err
+		}
+		stored = merged
+		return nil
+	})
+	if err != nil {
+		return Node{}, false, err
+	}
+	return stored, created, nil
 }
 
 // TouchNode records a heartbeat. An unknown node is an error: a heartbeat is not
 // an enrolment.
-func (s *Store) TouchNode(id string, seen time.Time) error {
+func (s *Store) TouchNode(id int64, seen time.Time) error {
 	if seen.IsZero() {
 		seen = s.now()
 	}
@@ -102,7 +168,7 @@ func (s *Store) TouchNode(id string, seen time.Time) error {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return fmt.Errorf("node %s not enrolled", id)
+		return fmt.Errorf("node %d not enrolled", id)
 	}
 	return nil
 }
@@ -110,13 +176,33 @@ func (s *Store) TouchNode(id string, seen time.Time) error {
 // GetNode returns one node scoped to a tenant. A node belonging to another
 // tenant is reported as absent (ok=false), never as an error, so callers answer
 // 404 and leak no existence information. An empty tenant reads unscoped.
-func (s *Store) GetNode(tenant, id string) (Node, bool, error) {
+func (s *Store) GetNode(tenant string, id int64) (Node, bool, error) {
 	q := `SELECT ` + nodeCols + ` FROM nodes WHERE id=?`
 	args := []any{id}
 	if tenant != "" {
 		q += ` AND tenant=?`
 		args = append(args, tenant)
 	}
+	return s.oneNode(q, args...)
+}
+
+// NodeByName resolves a node by its real identity. A cross-tenant name is absent,
+// not an error.
+func (s *Store) NodeByName(tenant, name string) (Node, bool, error) {
+	return s.oneNode(`SELECT `+nodeCols+` FROM nodes WHERE tenant=? AND name=?`, tenant, name)
+}
+
+// NodeByTokenHash authenticates a node call by the sha256 DIGEST of its per-node
+// token. An empty digest never matches — a node that never minted a token must
+// not be able to authenticate as the (equally empty) default.
+func (s *Store) NodeByTokenHash(tokenHash string) (Node, bool, error) {
+	if tokenHash == "" {
+		return Node{}, false, nil
+	}
+	return s.oneNode(`SELECT `+nodeCols+` FROM nodes WHERE token_hash=?`, tokenHash)
+}
+
+func (s *Store) oneNode(q string, args ...any) (Node, bool, error) {
 	n, err := scanNode(s.queryRow(q, args...))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Node{}, false, nil
@@ -180,7 +266,7 @@ func scanNode(row rowScanner) (Node, error) {
 // ReplaceNodeAgents replaces a node's whole roster in one transaction: the
 // roster IS the set of agents the node currently serves, so an agent missing
 // from `agents` is removed. Run receipts are untouched.
-func (s *Store) ReplaceNodeAgents(nodeID string, agents []NodeAgent) error {
+func (s *Store) ReplaceNodeAgents(nodeID int64, agents []NodeAgent) error {
 	return s.inTx(func(w *txw) error {
 		if _, err := w.exec(`DELETE FROM node_agents WHERE node_id=?`, nodeID); err != nil {
 			return err
@@ -191,12 +277,14 @@ func (s *Store) ReplaceNodeAgents(nodeID string, agents []NodeAgent) error {
 				updated = s.now()
 			}
 			if _, err := w.exec(`
-INSERT INTO node_agents (node_id, name, description, manifest_hash, updated_at)
-VALUES (?, ?, ?, ?, ?)
+INSERT INTO node_agents (node_id, name, kind, url, description, manifest_hash, labels, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (node_id, name) DO UPDATE SET
-	description = excluded.description, manifest_hash = excluded.manifest_hash,
+	kind = excluded.kind, url = excluded.url, description = excluded.description,
+	manifest_hash = excluded.manifest_hash, labels = excluded.labels,
 	updated_at = excluded.updated_at`,
-				nodeID, a.Name, a.Description, a.ManifestHash, ts(updated)); err != nil {
+				nodeID, a.Name, a.Kind, a.URL, a.Description, a.ManifestHash, a.Labels,
+				ts(updated)); err != nil {
 				return err
 			}
 		}
@@ -205,8 +293,8 @@ ON CONFLICT (node_id, name) DO UPDATE SET
 }
 
 // NodeAgents returns a node's roster ordered by agent name.
-func (s *Store) NodeAgents(nodeID string) ([]NodeAgent, error) {
-	rows, err := s.query(`SELECT node_id, name, description, manifest_hash, updated_at
+func (s *Store) NodeAgents(nodeID int64) ([]NodeAgent, error) {
+	rows, err := s.query(`SELECT node_id, name, kind, url, description, manifest_hash, labels, updated_at
 FROM node_agents WHERE node_id=? ORDER BY name`, nodeID)
 	if err != nil {
 		return nil, err
@@ -216,7 +304,8 @@ FROM node_agents WHERE node_id=? ORDER BY name`, nodeID)
 	for rows.Next() {
 		var a NodeAgent
 		var updated string
-		if err := rows.Scan(&a.NodeID, &a.Name, &a.Description, &a.ManifestHash, &updated); err != nil {
+		if err := rows.Scan(&a.NodeID, &a.Name, &a.Kind, &a.URL, &a.Description,
+			&a.ManifestHash, &a.Labels, &updated); err != nil {
 			return nil, err
 		}
 		if a.UpdatedAt, err = parseTS(updated); err != nil {
@@ -227,23 +316,62 @@ FROM node_agents WHERE node_id=? ORDER BY name`, nodeID)
 	return out, rows.Err()
 }
 
-// IngestNodeRun stores one run receipt, idempotently on the receipt id (a node
-// retrying a report must not duplicate history).
+// PutNodeRun stores one run receipt and returns its store id. A receipt carrying
+// a ReceiptID is idempotent on it (a node retrying a report must not duplicate
+// history); a receipt without one is appended.
+func (s *Store) PutNodeRun(r NodeRun) (int64, error) {
+	if r.StartedAt.IsZero() {
+		r.StartedAt = s.now()
+	}
+	if r.ReportedAt.IsZero() {
+		r.ReportedAt = s.now()
+	}
+	var id int64
+	err := s.inTx(func(w *txw) error {
+		if r.ReceiptID != "" {
+			var existing int64
+			err := w.queryRow(`SELECT id FROM node_runs WHERE receipt_id=?`, r.ReceiptID).Scan(&existing)
+			switch {
+			case err == nil:
+				if _, err := w.exec(`
+UPDATE node_runs SET node_id=?, tenant=?, agent=?, workflow=?, status=?, prompt=?, answer=?,
+	verdict=?, receipt=?, tokens=?, started_at=?, finished_at=?, reported_at=? WHERE id=?`,
+					r.NodeID, r.Tenant, r.Agent, r.Workflow, r.Status, r.Prompt, r.Answer,
+					r.Verdict, r.Receipt, r.Tokens, ts(r.StartedAt), nullTS(r.FinishedAt),
+					ts(r.ReportedAt), existing); err != nil {
+					return err
+				}
+				id = existing
+				return nil
+			case !errors.Is(err, sql.ErrNoRows):
+				return err
+			}
+		}
+		newID, err := w.insertReturningID(`
+INSERT INTO node_runs (receipt_id, node_id, tenant, agent, workflow, status, prompt, answer,
+	verdict, receipt, tokens, started_at, finished_at, reported_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			nullString(r.ReceiptID), r.NodeID, r.Tenant, r.Agent, r.Workflow, r.Status,
+			r.Prompt, r.Answer, r.Verdict, r.Receipt, r.Tokens, ts(r.StartedAt),
+			nullTS(r.FinishedAt), ts(r.ReportedAt))
+		if err != nil {
+			return err
+		}
+		id = newID
+		return nil
+	})
+	return id, err
+}
+
+// IngestNodeRun stores one receipt-keyed run report, idempotently on its
+// ReceiptID.
 func (s *Store) IngestNodeRun(r NodeRun) error {
-	_, err := s.exec(`
-INSERT INTO node_runs (id, node_id, tenant, agent, status, prompt, answer, verdict, tokens, started_at, finished_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT (id) DO UPDATE SET
-	node_id = excluded.node_id, tenant = excluded.tenant, agent = excluded.agent,
-	status = excluded.status, prompt = excluded.prompt, answer = excluded.answer,
-	verdict = excluded.verdict, tokens = excluded.tokens,
-	finished_at = excluded.finished_at`,
-		r.ID, r.NodeID, r.Tenant, r.Agent, r.Status, r.Prompt, r.Answer, r.Verdict,
-		r.Tokens, ts(r.StartedAt), nullTS(r.FinishedAt))
+	_, err := s.PutNodeRun(r)
 	return err
 }
 
-const nodeRunCols = `id, node_id, tenant, agent, status, prompt, answer, verdict, tokens, started_at, finished_at`
+const nodeRunCols = `id, receipt_id, node_id, tenant, agent, workflow, status, prompt, answer,
+	verdict, receipt, tokens, started_at, finished_at, reported_at`
 
 // NodeRunsByAgent returns a tenant's receipts for one agent NAME, newest first.
 // This is the query that must keep working across roster replacement.
@@ -251,7 +379,21 @@ func (s *Store) NodeRunsByAgent(tenant, agent string, limit int) ([]NodeRun, err
 	return s.ListNodeRuns(NodeRunFilter{Tenant: tenant, Agent: agent, Limit: limit})
 }
 
-// ListNodeRuns returns receipts newest-first, honoring the filter.
+// NodeRuns returns one node's receipts newest REPORTED first (ties broken by
+// descending id) — the order a fleet view reads, and what internal/hub's
+// RecentRuns contract specifies.
+func (s *Store) NodeRuns(nodeID int64, limit int) ([]NodeRun, error) {
+	q := `SELECT ` + nodeRunCols + ` FROM node_runs WHERE node_id=?
+ORDER BY reported_at DESC, id DESC`
+	args := []any{nodeID}
+	if limit > 0 {
+		q += " LIMIT ?"
+		args = append(args, limit)
+	}
+	return s.nodeRuns(q, args...)
+}
+
+// ListNodeRuns returns receipts newest-started first, honoring the filter.
 func (s *Store) ListNodeRuns(f NodeRunFilter) ([]NodeRun, error) {
 	q := `SELECT ` + nodeRunCols + ` FROM node_runs`
 	var conds []string
@@ -260,12 +402,16 @@ func (s *Store) ListNodeRuns(f NodeRunFilter) ([]NodeRun, error) {
 		col string
 		val string
 	}{
-		{"tenant", f.Tenant}, {"node_id", f.NodeID}, {"agent", f.Agent}, {"status", f.Status},
+		{"tenant", f.Tenant}, {"agent", f.Agent}, {"status", f.Status},
 	} {
 		if c.val != "" {
 			conds = append(conds, c.col+"=?")
 			args = append(args, c.val)
 		}
+	}
+	if f.NodeID != 0 {
+		conds = append(conds, "node_id=?")
+		args = append(args, f.NodeID)
 	}
 	if len(conds) > 0 {
 		q += " WHERE " + strings.Join(conds, " AND ")
@@ -275,6 +421,10 @@ func (s *Store) ListNodeRuns(f NodeRunFilter) ([]NodeRun, error) {
 		q += " LIMIT ?"
 		args = append(args, f.Limit)
 	}
+	return s.nodeRuns(q, args...)
+}
+
+func (s *Store) nodeRuns(q string, args ...any) ([]NodeRun, error) {
 	rows, err := s.query(q, args...)
 	if err != nil {
 		return nil, err
@@ -283,13 +433,18 @@ func (s *Store) ListNodeRuns(f NodeRunFilter) ([]NodeRun, error) {
 	var out []NodeRun
 	for rows.Next() {
 		var r NodeRun
-		var started string
-		var finished sql.NullString
-		if err := rows.Scan(&r.ID, &r.NodeID, &r.Tenant, &r.Agent, &r.Status, &r.Prompt,
-			&r.Answer, &r.Verdict, &r.Tokens, &started, &finished); err != nil {
+		var receiptID, finished sql.NullString
+		var started, reported string
+		if err := rows.Scan(&r.ID, &receiptID, &r.NodeID, &r.Tenant, &r.Agent, &r.Workflow,
+			&r.Status, &r.Prompt, &r.Answer, &r.Verdict, &r.Receipt, &r.Tokens,
+			&started, &finished, &reported); err != nil {
 			return nil, err
 		}
+		r.ReceiptID = receiptID.String
 		if r.StartedAt, err = parseTS(started); err != nil {
+			return nil, err
+		}
+		if r.ReportedAt, err = parseTS(reported); err != nil {
 			return nil, err
 		}
 		if r.FinishedAt, err = parseNullTS(finished); err != nil {

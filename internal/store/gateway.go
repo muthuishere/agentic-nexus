@@ -50,6 +50,7 @@ type GatewayAudit struct {
 	Agent   string `json:"agent,omitempty"`
 	Node    string `json:"node,omitempty"`
 	Dialect string `json:"dialect,omitempty"` // "openai" | "anthropic"
+	Path    string `json:"path,omitempty"`    // the route, never a query string
 
 	RequestedModel string `json:"requested_model,omitempty"`
 	Model          string `json:"model,omitempty"` // the model actually served (empty on denial)
@@ -57,11 +58,15 @@ type GatewayAudit struct {
 	Reason         string `json:"reason,omitempty"`
 	StatusCode     int    `json:"status_code,omitempty"`
 	Attempts       string `json:"attempts,omitempty"` // JSON array: the fallback-chain sequence
+	// BudgetSubject names which budget denied the call ("token" / "agent").
+	BudgetSubject string `json:"budget_subject,omitempty"`
 
 	PromptTokens     int     `json:"prompt_tokens"`
 	CompletionTokens int     `json:"completion_tokens"`
+	TotalTokens      int     `json:"total_tokens"`
 	CostUSD          float64 `json:"cost_usd"`
 	CacheHit         bool    `json:"cache_hit"`
+	Streamed         bool    `json:"streamed"`
 	LatencyMS        int64   `json:"latency_ms"`
 	At               time.Time
 }
@@ -101,11 +106,17 @@ func (b Budget) Exceeded() bool { return b.LimitUSD > 0 && b.SpentUSD >= b.Limit
 // CacheEntry is one row of the llm_cache partition. Key is a hash of the
 // normalized request computed by the gateway.
 type CacheEntry struct {
-	Key              string    `json:"key"`
-	Model            string    `json:"model,omitempty"`
+	Key   string `json:"key"`
+	Model string `json:"model,omitempty"`
+	// Response is the provider response BODY as text. Only the body, the served
+	// model, its status and content type are cached — never a request header, so
+	// a credential cannot reach the cache by construction.
 	Response         string    `json:"response"`
+	Status           int       `json:"status,omitempty"`
+	ContentType      string    `json:"content_type,omitempty"`
 	PromptTokens     int       `json:"prompt_tokens"`
 	CompletionTokens int       `json:"completion_tokens"`
+	TotalTokens      int       `json:"total_tokens"`
 	CreatedAt        time.Time `json:"created_at"`
 	ExpiresAt        time.Time `json:"expires_at"`
 }
@@ -119,18 +130,19 @@ func (s *Store) AppendGatewayAudit(a GatewayAudit) (int64, error) {
 		at = s.now()
 	}
 	return s.insertReturningID(`
-INSERT INTO gateway_audit (tenant, token_id, agent, node, dialect, requested_model, model,
-	outcome, reason, status_code, attempts, prompt_tokens, completion_tokens, cost_usd,
-	cache_hit, latency_ms, at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		a.Tenant, a.TokenID, a.Agent, a.Node, a.Dialect, a.RequestedModel, a.Model,
-		a.Outcome, a.Reason, a.StatusCode, a.Attempts, a.PromptTokens, a.CompletionTokens,
-		a.CostUSD, boolInt(a.CacheHit), a.LatencyMS, ts(at))
+INSERT INTO gateway_audit (tenant, token_id, agent, node, dialect, path, requested_model, model,
+	outcome, reason, status_code, attempts, budget_subject, prompt_tokens, completion_tokens,
+	total_tokens, cost_usd, cache_hit, streamed, latency_ms, at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.Tenant, a.TokenID, a.Agent, a.Node, a.Dialect, a.Path, a.RequestedModel, a.Model,
+		a.Outcome, a.Reason, a.StatusCode, a.Attempts, a.BudgetSubject, a.PromptTokens,
+		a.CompletionTokens, a.TotalTokens, a.CostUSD, boolInt(a.CacheHit), boolInt(a.Streamed),
+		a.LatencyMS, ts(at))
 }
 
-const gatewayAuditCols = `id, tenant, token_id, agent, node, dialect, requested_model, model,
-	outcome, reason, status_code, attempts, prompt_tokens, completion_tokens, cost_usd,
-	cache_hit, latency_ms, at`
+const gatewayAuditCols = `id, tenant, token_id, agent, node, dialect, path, requested_model, model,
+	outcome, reason, status_code, attempts, budget_subject, prompt_tokens, completion_tokens,
+	total_tokens, cost_usd, cache_hit, streamed, latency_ms, at`
 
 // ListGatewayAudit returns audit rows newest-first, honoring the filter.
 func (s *Store) ListGatewayAudit(f GatewayAuditFilter) ([]GatewayAudit, error) {
@@ -169,14 +181,15 @@ func (s *Store) ListGatewayAudit(f GatewayAuditFilter) ([]GatewayAudit, error) {
 	var out []GatewayAudit
 	for rows.Next() {
 		var a GatewayAudit
-		var cacheHit int
+		var cacheHit, streamed int
 		var at string
-		if err := rows.Scan(&a.ID, &a.Tenant, &a.TokenID, &a.Agent, &a.Node, &a.Dialect,
+		if err := rows.Scan(&a.ID, &a.Tenant, &a.TokenID, &a.Agent, &a.Node, &a.Dialect, &a.Path,
 			&a.RequestedModel, &a.Model, &a.Outcome, &a.Reason, &a.StatusCode, &a.Attempts,
-			&a.PromptTokens, &a.CompletionTokens, &a.CostUSD, &cacheHit, &a.LatencyMS, &at); err != nil {
+			&a.BudgetSubject, &a.PromptTokens, &a.CompletionTokens, &a.TotalTokens, &a.CostUSD,
+			&cacheHit, &streamed, &a.LatencyMS, &at); err != nil {
 			return nil, err
 		}
-		a.CacheHit = cacheHit != 0
+		a.CacheHit, a.Streamed = cacheHit != 0, streamed != 0
 		if a.At, err = parseTS(at); err != nil {
 			return nil, err
 		}
@@ -340,13 +353,16 @@ func (s *Store) PutLLMCache(e CacheEntry) error {
 		created = s.now()
 	}
 	_, err := s.exec(`
-INSERT INTO llm_cache (key, model, response, prompt_tokens, completion_tokens, created_at, expires_at)
-VALUES (?, ?, ?, ?, ?, ?, ?)
+INSERT INTO llm_cache (key, model, response, status, content_type, prompt_tokens,
+	completion_tokens, total_tokens, created_at, expires_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (key) DO UPDATE SET
-	model = excluded.model, response = excluded.response,
-	prompt_tokens = excluded.prompt_tokens, completion_tokens = excluded.completion_tokens,
+	model = excluded.model, response = excluded.response, status = excluded.status,
+	content_type = excluded.content_type, prompt_tokens = excluded.prompt_tokens,
+	completion_tokens = excluded.completion_tokens, total_tokens = excluded.total_tokens,
 	created_at = excluded.created_at, expires_at = excluded.expires_at`,
-		e.Key, e.Model, e.Response, e.PromptTokens, e.CompletionTokens, ts(created), ts(e.ExpiresAt))
+		e.Key, e.Model, e.Response, e.Status, e.ContentType, e.PromptTokens,
+		e.CompletionTokens, e.TotalTokens, ts(created), ts(e.ExpiresAt))
 	return err
 }
 
@@ -354,11 +370,19 @@ ON CONFLICT (key) DO UPDATE SET
 // against the injected clock, so an expired entry misses even if it is still on
 // disk and no sweeper is required.
 func (s *Store) GetLLMCache(key string) (CacheEntry, bool, error) {
+	return s.GetLLMCacheAt(key, s.now())
+}
+
+// GetLLMCacheAt is GetLLMCache against a caller-supplied `now`, for a consumer
+// that carries its own clock (the gateway passes the request's timestamp). Expiry
+// is still enforced on the READ: an entry that is not live at `now` misses.
+func (s *Store) GetLLMCacheAt(key string, now time.Time) (CacheEntry, bool, error) {
 	var e CacheEntry
 	var created, expires string
-	err := s.queryRow(`SELECT key, model, response, prompt_tokens, completion_tokens, created_at, expires_at
-FROM llm_cache WHERE key=?`, key).Scan(&e.Key, &e.Model, &e.Response, &e.PromptTokens,
-		&e.CompletionTokens, &created, &expires)
+	err := s.queryRow(`SELECT key, model, response, status, content_type, prompt_tokens,
+	completion_tokens, total_tokens, created_at, expires_at
+FROM llm_cache WHERE key=?`, key).Scan(&e.Key, &e.Model, &e.Response, &e.Status, &e.ContentType,
+		&e.PromptTokens, &e.CompletionTokens, &e.TotalTokens, &created, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		return CacheEntry{}, false, nil
 	}
@@ -371,7 +395,10 @@ FROM llm_cache WHERE key=?`, key).Scan(&e.Key, &e.Model, &e.Response, &e.PromptT
 	if e.ExpiresAt, err = parseTS(expires); err != nil {
 		return CacheEntry{}, false, err
 	}
-	if !s.now().Before(e.ExpiresAt) {
+	if now.IsZero() {
+		now = s.now()
+	}
+	if !now.Before(e.ExpiresAt) {
 		return CacheEntry{}, false, nil
 	}
 	return e, true, nil
@@ -386,4 +413,64 @@ func (s *Store) PurgeExpiredLLMCache() (int64, error) {
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+// ---- gateway budget counters ----
+//
+// The `budgets` table above is the ADMIN model: a configured limit whose reset
+// window the STORE rolls. The gateway owns its own window arithmetic (design D4 —
+// a reset is a new row, never a sweeper) and its limits live in its policy, so its
+// counters get their own partition, keyed by the window they belong to and only
+// ever incremented.
+//
+// `subject` is an IDENTIFIER: the agent name for scope "agent", and for scope
+// "token" the sha256 DIGEST of the platform token that the caller presented —
+// never the token value.
+
+// GatewayUsage is what has been charged to one gateway budget subject inside one
+// window.
+type GatewayUsage struct {
+	Requests int     `json:"requests"`
+	Tokens   int     `json:"tokens"`
+	CostUSD  float64 `json:"cost_usd"`
+}
+
+// GatewayBudgetUsage returns the counters charged to (scope, tenant, subject) in
+// the window beginning at windowStart. An uncharged window is the zero value with
+// ok=false — never an error, because "nothing spent yet" is the normal first call.
+func (s *Store) GatewayBudgetUsage(scope, tenant, subject string, windowStart time.Time) (GatewayUsage, bool, error) {
+	if err := validBudgetScope(scope); err != nil {
+		return GatewayUsage{}, false, err
+	}
+	var u GatewayUsage
+	err := s.queryRow(`SELECT requests, tokens, cost_usd FROM gateway_budget_usage
+WHERE kind=? AND tenant=? AND subject=? AND window_start=?`,
+		scope, tenant, subject, ts(windowStart)).Scan(&u.Requests, &u.Tokens, &u.CostUSD)
+	if errors.Is(err, sql.ErrNoRows) {
+		return GatewayUsage{}, false, nil
+	}
+	if err != nil {
+		return GatewayUsage{}, false, err
+	}
+	return u, true, nil
+}
+
+// ChargeGatewayBudget adds delta to (scope, tenant, subject)'s counters for that
+// window, atomically in ONE statement — the gateway charges concurrently, so a
+// read-modify-write would lose calls.
+func (s *Store) ChargeGatewayBudget(scope, tenant, subject string, windowStart time.Time, delta GatewayUsage) error {
+	if err := validBudgetScope(scope); err != nil {
+		return err
+	}
+	_, err := s.exec(`
+INSERT INTO gateway_budget_usage (kind, tenant, subject, window_start, requests, tokens, cost_usd, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (kind, tenant, subject, window_start) DO UPDATE SET
+	requests = gateway_budget_usage.requests + excluded.requests,
+	tokens = gateway_budget_usage.tokens + excluded.tokens,
+	cost_usd = gateway_budget_usage.cost_usd + excluded.cost_usd,
+	updated_at = excluded.updated_at`,
+		scope, tenant, subject, ts(windowStart), delta.Requests, delta.Tokens, delta.CostUSD,
+		ts(s.now()))
+	return err
 }

@@ -12,6 +12,8 @@ func costCases() []storeCase {
 		{"cost aggregate filters", caseCostAggregateFilters},
 		{"cost aggregates reconcile with rows", caseCostReconciles},
 		{"cost dimension is validated", caseCostDimensionValidated},
+		{"cost row round-trips call metadata", caseCostRowMetadata},
+		{"cost entry id is idempotent", caseCostEntryIDIdempotent},
 	}
 }
 
@@ -228,5 +230,86 @@ func caseCostDimensionValidated(t *testing.T, f *fixture) {
 	}
 	if _, err := s.CostByDimension(CostDimension(""), CostFilter{}); err == nil {
 		t.Fatal("an empty cost dimension must be rejected")
+	}
+}
+
+// caseCostRowMetadata pins the per-call metadata the ledger's consumer
+// (internal/obs) persists alongside the counts: the writer-minted row id, the
+// turn, the outcome and the observed latency, plus a provider-reported total that
+// is NOT prompt+completion.
+func caseCostRowMetadata(t *testing.T, f *fixture) {
+	s := f.open(t)
+	at := time.Date(2026, 7, 24, 15, 0, 0, 0, time.UTC)
+	e := CostEntry{EntryID: "cost-abc", Tenant: "acme", TokenID: "tok-a", Agent: "reviewer",
+		Model: "gpt-x", Node: "n1", RunID: "r1", Turn: 3, Status: "error", LatencyMS: 812,
+		PromptTokens: 1000, CompletionTokens: 200, TotalTokens: 1500, CostUSD: 0.5, At: at}
+	if _, err := s.AppendCost(e); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	got, err := s.ListCost(CostFilter{RunID: "r1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("want 1 row, got %d", len(got))
+	}
+	r := got[0]
+	if r.EntryID != "cost-abc" || r.Turn != 3 || r.Status != "error" || r.LatencyMS != 812 ||
+		r.TotalTokens != 1500 {
+		t.Fatalf("metadata did not round-trip: %+v", r)
+	}
+	// The aggregate sums the provider total too, so a reconciliation cannot be
+	// silently wrong by re-deriving it.
+	groups, err := s.CostByDimension(CostByTenant, CostFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(groups) != 1 || groups[0].TotalTokens != 1500 {
+		t.Fatalf("aggregate totals: %+v", groups)
+	}
+	total, err := s.CostTotal(CostFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total.TotalTokens != 1500 {
+		t.Fatalf("CostTotal totals: %+v", total)
+	}
+}
+
+// caseCostEntryIDIdempotent: a writer that retries the same minted row id must
+// not double-count spend, while a row without one is always an append.
+func caseCostEntryIDIdempotent(t *testing.T, f *fixture) {
+	s := f.open(t)
+	at := time.Date(2026, 7, 24, 15, 0, 0, 0, time.UTC)
+	e := CostEntry{EntryID: "cost-1", Tenant: "acme", Model: "gpt-x", RunID: "r1",
+		PromptTokens: 10, CompletionTokens: 5, CostUSD: 0.1, At: at}
+	first, err := s.AppendCost(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.CostUSD = 0.2 // a corrected retry of the SAME call
+	second, err := s.AppendCost(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first != second {
+		t.Fatalf("same entry id must reuse the row: %d then %d", first, second)
+	}
+	rows, err := s.ListCost(CostFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].CostUSD != 0.2 {
+		t.Fatalf("retry must update, never duplicate: %+v", rows)
+	}
+	// Two rows with no entry id are two calls.
+	for i := 0; i < 2; i++ {
+		if _, err := s.AppendCost(CostEntry{Tenant: "acme", Model: "gpt-x", CostUSD: 0.05, At: at}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, _ = s.ListCost(CostFilter{})
+	if len(rows) != 3 {
+		t.Fatalf("un-ided rows must append: %d rows", len(rows))
 	}
 }

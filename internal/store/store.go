@@ -153,6 +153,24 @@ func (s *Store) insertReturningID(q string, args ...any) (int64, error) {
 	return res.LastInsertId()
 }
 
+// insertReturningID is the in-transaction twin of Store.insertReturningID, for
+// read-modify-write paths (node enrolment, receipt ingest) that must allocate an
+// id without leaving the transaction.
+func (w *txw) insertReturningID(q string, args ...any) (int64, error) {
+	if w.d == DialectPostgres {
+		var id int64
+		if err := w.queryRow(q+" RETURNING id", args...).Scan(&id); err != nil {
+			return 0, err
+		}
+		return id, nil
+	}
+	res, err := w.exec(q, args...)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
 func ts(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
 
 func parseTS(v string) (time.Time, error) { return time.Parse(time.RFC3339Nano, v) }
@@ -163,6 +181,16 @@ func nullTS(t *time.Time) any {
 		return nil
 	}
 	return ts(*t)
+}
+
+// nullString renders an optional identifier for a nullable TEXT column, so that
+// "absent" is SQL NULL — several NULLs coexist under a UNIQUE index, an empty
+// string does not.
+func nullString(v string) any {
+	if v == "" {
+		return nil
+	}
+	return v
 }
 
 // parseNullTS reads a nullable timestamp column back.
