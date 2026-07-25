@@ -7,18 +7,18 @@ wire them into the server and CLI and land last.
 
 ## 1. Store: new partitions + Postgres driver (internal/store)
 
-- [ ] 1.1 Driver seam: `Open` accepts sqlite (default) and postgres DSNs;
+- [x] 1.1 Driver seam: `Open` accepts sqlite (default) and postgres DSNs;
       placeholder/quoting shim; ordered idempotent migrations (test: fresh +
       reopen on both, PG skipped unless NEXUS_TEST_PG set).
-- [ ] 1.2 Workflow partitions: workflow_runs, workflow_steps (PK run_id+step_id),
+- [x] 1.2 Workflow partitions: workflow_runs, workflow_steps (PK run_id+step_id),
       workflow_events; upsert-on-write semantics (table-driven).
-- [ ] 1.3 Gateway partitions: gateway_audit (one row per call), budgets
+- [x] 1.3 Gateway partitions: gateway_audit (one row per call), budgets
       (per-token/per-agent counters with reset windows), llm_cache.
-- [ ] 1.4 Fleet partitions: nodes, node_agents, node_runs; read-side liveness
+- [x] 1.4 Fleet partitions: nodes, node_agents, node_runs; read-side liveness
       query with an injected clock.
-- [ ] 1.5 Cost ledger: one row per LLM call (tenant, token, agent, model,
+- [x] 1.5 Cost ledger: one row per LLM call (tenant, token, agent, model,
       prompt/completion tokens, cost, node) + aggregates by each dimension.
-- [ ] 1.6 Conformance suite: every store test runs against both drivers from one
+- [x] 1.6 Conformance suite: every store test runs against both drivers from one
       table (PG skipped when unconfigured, never silently passing).
 
 ## 2. Workflow engine (internal/workflow)
