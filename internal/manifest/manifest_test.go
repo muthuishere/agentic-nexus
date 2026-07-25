@@ -91,6 +91,36 @@ tools:
 				}
 			},
 		},
+		{
+			name: "manage list",
+			yaml: "does: x\nmanage: [agents, skills, wiki]\n",
+			check: func(t *testing.T, m *Manifest) {
+				if len(m.Manage) != 3 {
+					t.Fatalf("manage: %+v", m.Manage)
+				}
+				for _, c := range []ManageCapability{ManageAgents, ManageSkills, ManageWiki} {
+					if !m.Manages(c) {
+						t.Fatalf("Manages(%q) false: %+v", c, m.Manage)
+					}
+				}
+			},
+		},
+		{
+			name: "manage absent means nothing managed",
+			yaml: "does: x\n",
+			check: func(t *testing.T, m *Manifest) {
+				if len(m.Manage) != 0 {
+					t.Fatalf("manage: %+v", m.Manage)
+				}
+				for _, c := range []ManageCapability{ManageAgents, ManageSkills, ManageWiki} {
+					if m.Manages(c) {
+						t.Fatalf("Manages(%q) true with no manage key", c)
+					}
+				}
+			},
+		},
+		{name: "unknown manage capability", yaml: "does: x\nmanage: [everything]\n", wantErr: "manage"},
+		{name: "duplicate manage capability", yaml: "does: x\nmanage: [wiki, wiki]\n", wantErr: "manage"},
 		{name: "missing does", yaml: "name: x\n", wantErr: "does"},
 		{name: "unknown top-level key", yaml: "does: x\nbogus: 1\n", wantErr: "bogus"},
 		{name: "bad verify mode", yaml: "does: x\ngrounding:\n  docs: true\n  verify: shout\n", wantErr: "verify"},

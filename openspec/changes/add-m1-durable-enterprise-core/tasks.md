@@ -84,14 +84,14 @@ wire them into the server and CLI and land last.
 
 ## 6. Self-extension (internal/selfext)
 
-- [ ] 6.1 `manage:` manifest key gates which tools an agent gets (agents, skills,
+- [x] 6.1 `manage:` manifest key gates which tools an agent gets (agents, skills,
       wiki); absent ⇒ no mutation tools at all.
-- [ ] 6.2 Overlay-validate-apply: mutation written to a temp overlay, validated by
+- [x] 6.2 Overlay-validate-apply: mutation written to a temp overlay, validated by
       the real manifest parser/compiler, applied only when valid; invalid returns
       the error to the agent and changes nothing on disk.
-- [ ] 6.3 Diff + git commit per mutation with the run id in the message; commit
+- [x] 6.3 Diff + git commit per mutation with the run id in the message; commit
       skipped cleanly when the project is not a git repo.
-- [ ] 6.4 Mutations surfaced in the run record; an agent cannot approve its own
+- [x] 6.4 Mutations surfaced in the run record; an agent cannot approve its own
       output (verifier stays outside the loop).
 
 ## 7. Server: routes, custom API, request-context DI (internal/server)

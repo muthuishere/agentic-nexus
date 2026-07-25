@@ -55,15 +55,26 @@ type Tools struct {
 	Cron bool `yaml:"cron"` // agent-callable cron tool
 }
 
+// ManageCapability is one self-extension capability an agent may declare
+// (M1 design D8). Absent `manage:` means the agent gets NO mutation tools.
+type ManageCapability string
+
+const (
+	ManageAgents ManageCapability = "agents"
+	ManageSkills ManageCapability = "skills"
+	ManageWiki   ManageCapability = "wiki"
+)
+
 // Manifest is the parsed agent.yaml plus derived fields (Dir, Hash).
 type Manifest struct {
-	Name      string          `yaml:"name"`
-	Does      string          `yaml:"does"`
-	Model     Model           `yaml:"model"`
-	Budget    Budget          `yaml:"budget"`
-	Grounding Grounding       `yaml:"grounding"`
-	Schedule  []ScheduleEntry `yaml:"schedule"`
-	Tools     Tools           `yaml:"tools"`
+	Name      string             `yaml:"name"`
+	Does      string             `yaml:"does"`
+	Model     Model              `yaml:"model"`
+	Budget    Budget             `yaml:"budget"`
+	Grounding Grounding          `yaml:"grounding"`
+	Schedule  []ScheduleEntry    `yaml:"schedule"`
+	Tools     Tools              `yaml:"tools"`
+	Manage    []ManageCapability `yaml:"manage"`
 
 	// Dir is the agent folder the manifest was loaded from.
 	Dir string `yaml:"-"`
@@ -117,8 +128,31 @@ func Load(dir string) (*Manifest, error) {
 			return nil, fmt.Errorf("%s: schedule[%d]: invalid cron %q: %v", path, i, sc.Cron, err)
 		}
 	}
+	seen := map[ManageCapability]bool{}
+	for i, c := range m.Manage {
+		switch c {
+		case ManageAgents, ManageSkills, ManageWiki:
+		default:
+			return nil, fmt.Errorf("%s: manage[%d]: unknown capability %q (want agents, skills, or wiki)", path, i, c)
+		}
+		if seen[c] {
+			return nil, fmt.Errorf("%s: manage[%d]: duplicate capability %q", path, i, c)
+		}
+		seen[c] = true
+	}
 	sum := sha256.Sum256(raw)
 	m.Dir = dir
 	m.Hash = hex.EncodeToString(sum[:])
 	return &m, nil
+}
+
+// Manages reports whether the manifest declares the given self-extension
+// capability. A manifest with no `manage:` key manages nothing.
+func (m *Manifest) Manages(c ManageCapability) bool {
+	for _, have := range m.Manage {
+		if have == c {
+			return true
+		}
+	}
+	return false
 }
