@@ -1,0 +1,7 @@
+# The published tarball is `files` in package.json (dist + README), so this file
+# only guards against a stray include: sources, tests and configs stay out.
+src/
+node_modules/
+*.tsbuildinfo
+tsconfig*.json
+vitest.config.ts
