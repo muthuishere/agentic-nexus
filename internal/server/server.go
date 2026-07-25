@@ -5,9 +5,12 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -49,6 +52,78 @@ func (s *Server) auth(scope authz.Scope, agentFromPath bool, h http.Handler) htt
 		return h
 	}
 	return authz.Authorize(s.Tokens, scope, agentFromPath)(h)
+}
+
+// ErrNoTokens is why serve mode refuses to start with an empty token store:
+// an unauthenticated API that holds provider keys is the one configuration we
+// never let happen by accident (ADR 0002 consequences).
+var ErrNoTokens = errors.New("no API tokens configured: serve mode requires at least one token (use dev mode on loopback for local work)")
+
+// Validate checks the preconditions for serving on addr. Dev mode trades auth
+// for convenience, so it is allowed only when bound to loopback.
+func (s *Server) Validate(addr string) error {
+	if s.DevMode {
+		if !isLoopback(addr) {
+			return fmt.Errorf("dev mode bypasses auth and may only bind loopback, got %q", addr)
+		}
+		return nil
+	}
+	if s.Tokens == nil || s.Tokens.Len() == 0 {
+		return ErrNoTokens
+	}
+	return nil
+}
+
+// Serve validates, binds addr, then serves until ctx is cancelled.
+func (s *Server) Serve(ctx context.Context, addr string) error {
+	if err := s.Validate(addr); err != nil {
+		return err
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	return s.ServeListener(ctx, ln)
+}
+
+// ServeListener validates the listener's address, then serves on it until ctx
+// is cancelled. Callers that need the bound port (tests, `--port 0`) listen
+// themselves and use this.
+func (s *Server) ServeListener(ctx context.Context, ln net.Listener) error {
+	if err := s.Validate(ln.Addr().String()); err != nil {
+		ln.Close()
+		return err
+	}
+	addr := ln.Addr().String()
+	srv := &http.Server{Handler: s.Handler()}
+	go func() {
+		<-ctx.Done()
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutCtx)
+	}()
+	s.logf("agentic-nexus serving on %s (dev=%v)", addr, s.DevMode)
+	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+// isLoopback reports whether addr binds only the loopback interface. An empty
+// or wildcard host binds every interface and is therefore not loopback.
+func isLoopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	switch host {
+	case "localhost":
+		return true
+	case "", "*":
+		return false
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // Handler builds the full route table.

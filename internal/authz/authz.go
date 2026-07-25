@@ -74,6 +74,13 @@ func (s *Store) Put(t Token) {
 	s.tokens[t.Token] = t
 }
 
+// Len reports how many tokens are loaded (serve mode refuses to start at 0).
+func (s *Store) Len() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.tokens)
+}
+
 func (s *Store) Lookup(token string) (Token, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
