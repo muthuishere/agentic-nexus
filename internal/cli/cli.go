@@ -34,6 +34,8 @@ Usage:
   agentic-nexus run <agent> <prompt>    execute one turn; --json for the full record
   agentic-nexus workflow list           list the project's workflows
   agentic-nexus workflow run <name>     run a workflow durably; --json, --resume, --input
+  agentic-nexus join <hub-url>          enroll this node in an enterprise hub
+  agentic-nexus fleet [node]            list the fleet from the joined hub; --json
   agentic-nexus dev                     serve with hot reload, auth optional on loopback
   agentic-nexus serve                   serve for real: reload off, token auth required
   agentic-nexus version
@@ -44,6 +46,16 @@ Common flags:
   --host HOST    bind host        (NEXUS_HOST)
   --port N       bind port        (NEXUS_PORT)
   --base-url URL LLM endpoint     (NEXUS_BASE_URL)
+
+Hub flags (join / fleet):
+  --hub URL         hub base URL                        (NEXUS_HUB_URL)
+  --node NAME       this node's fleet name              (NEXUS_HUB_NODE, default: hostname)
+  --secret-env VAR  NAME of the env var holding the
+                    shared enrollment secret            (NEXUS_HUB_SECRET_ENV)
+  --token-file PATH per-node credential file, mode 0600 (NEXUS_HUB_TOKEN_FILE)
+
+Secrets are referenced by environment-variable NAME only: no secret value is ever
+written to nexus.yaml, printed, or passed on a command line.
 
 Config precedence: flags > NEXUS_* env > nexus.yaml > defaults.
 `
@@ -81,6 +93,10 @@ func (a *App) Main(ctx context.Context, args []string) int {
 		err = a.runOnce(ctx, rest)
 	case "workflow", "wf":
 		err = a.workflowCmd(ctx, rest)
+	case "join":
+		err = a.joinHub(ctx, rest)
+	case "fleet":
+		err = a.fleetCmd(ctx, rest)
 	case "dev":
 		err = a.serve(ctx, rest, true)
 	case "serve":
@@ -119,6 +135,10 @@ func (a *App) flags(name string, args []string) (*flag.FlagSet, *Overrides, erro
 	fs.StringVar(&ov.Host, "host", "", "bind host")
 	fs.IntVar(&ov.Port, "port", 0, "bind port")
 	fs.StringVar(&ov.BaseURL, "base-url", "", "LLM endpoint base URL")
+	fs.StringVar(&ov.HubURL, "hub", "", "enterprise hub base URL")
+	fs.StringVar(&ov.HubNode, "node", "", "this node's name in the fleet")
+	fs.StringVar(&ov.HubSecretEnv, "secret-env", "", "NAME of the env var holding the enrollment secret")
+	fs.StringVar(&ov.HubTokenFile, "token-file", "", "path of the per-node credential file")
 	return fs, ov, nil
 }
 

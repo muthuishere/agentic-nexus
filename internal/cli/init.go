@@ -18,6 +18,16 @@ provider:
   # NAME of the environment variable holding the key — never the key itself.
   api_key_env: OPENAI_API_KEY
 
+# Enterprise hub (optional — a project with no hub: block is fully local).
+# "agentic-nexus join <hub-url>" fills url/node in and stores the per-node token
+# in token_file (mode 0600). enroll_secret_env is the NAME of the variable
+# holding the shared enrollment secret — never the secret itself.
+# hub:
+#   url: https://nexus.corp
+#   node: my-laptop
+#   enroll_secret_env: NEXUS_ENROLL_SECRET
+#   token_file: .nexus/hub.json
+
 # serve mode requires at least one token; values come from the environment.
 # tokens:
 #   - env: NEXUS_TOKEN_CI

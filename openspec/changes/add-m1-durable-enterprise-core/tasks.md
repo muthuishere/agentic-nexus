@@ -125,8 +125,8 @@ byte-parity runtime's SPEC, so it is the owner's call, not this milestone's.
 
 - [x] 8.1 `workflow` verbs: list, run <file> [--json] [--resume <run>] with
       non-zero exit on failure (any CI is a runner).
-- [ ] 8.2 `join <hub>` verb: enroll, persist hub config + token, report status.
-- [ ] 8.3 `fleet` verb: fleet listing from a hub for terminal use.
+- [x] 8.2 `join <hub>` verb: enroll, persist hub config + token, report status.
+- [x] 8.3 `fleet` verb: fleet listing from a hub for terminal use.
 - [ ] 8.4 `serve --hub` / config wiring for hub mode, gateway, and OTel; dev
       keeps zero-config behavior.
 

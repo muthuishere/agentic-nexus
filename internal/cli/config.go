@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 
@@ -32,6 +33,23 @@ type Provider struct {
 	APIKeyEnv string `yaml:"api_key_env"`
 }
 
+// HubConfig is this node's enterprise-hub wiring (ADR 0002 decision 2: one verb
+// joins, deleting the config leaves). It holds NO secret values: SecretEnv is
+// the NAME of the variable carrying the shared enrollment secret, and the
+// per-node token minted at enrollment lives in TokenFile, written 0600 by
+// `join` — never in nexus.yaml, never in a command line.
+type HubConfig struct {
+	// URL is the hub base URL; empty means this node is not hub-attached and
+	// everything local (dev/run/workflow) works exactly as before.
+	URL string `yaml:"url"`
+	// Node is this node's name in the fleet; empty falls back to the hostname.
+	Node string `yaml:"node"`
+	// SecretEnv names the environment variable holding the enrollment secret.
+	SecretEnv string `yaml:"enroll_secret_env"`
+	// TokenFile is where the per-node credential is persisted (mode 0600).
+	TokenFile string `yaml:"token_file"`
+}
+
 // Config is the resolved platform configuration.
 type Config struct {
 	Agents    string        `yaml:"agents"`
@@ -40,6 +58,7 @@ type Config struct {
 	Host      string        `yaml:"host"`
 	Port      int           `yaml:"port"`
 	Provider  Provider      `yaml:"provider"`
+	Hub       HubConfig     `yaml:"hub"`
 	Tokens    []TokenConfig `yaml:"tokens"`
 
 	// Dir is the project directory the config was resolved against.
@@ -59,16 +78,25 @@ func Defaults() Config {
 			BaseURL:   "https://api.openai.com/v1",
 			APIKeyEnv: "OPENAI_API_KEY",
 		},
+		Hub: HubConfig{
+			// No URL by default: zero-config stays hub-free.
+			SecretEnv: "NEXUS_ENROLL_SECRET",
+			TokenFile: filepath.Join(".nexus", "hub.json"),
+		},
 	}
 }
 
 // Overrides carries command-line flag values; only set fields win.
 type Overrides struct {
-	Agents  string
-	DB      string
-	Host    string
-	BaseURL string
-	Port    int
+	Agents       string
+	DB           string
+	Host         string
+	BaseURL      string
+	Port         int
+	HubURL       string
+	HubNode      string
+	HubSecretEnv string
+	HubTokenFile string
 }
 
 // Addr is the host:port the server binds.
@@ -82,6 +110,26 @@ func (c Config) WorkflowsRoot() string { return c.abs(c.Workflows) }
 
 // DBPath is the absolute database path.
 func (c Config) DBPath() string { return c.abs(c.DB) }
+
+// HubTokenPath is the absolute path of the per-node credential file.
+func (c Config) HubTokenPath() string {
+	if strings.TrimSpace(c.Hub.TokenFile) == "" {
+		return c.abs(Defaults().Hub.TokenFile)
+	}
+	return c.abs(c.Hub.TokenFile)
+}
+
+// NodeName is this node's fleet name: configured value, else the hostname, else
+// a last-resort constant so enrollment never fails on a nameless machine.
+func (c Config) NodeName() string {
+	if n := strings.TrimSpace(c.Hub.Node); n != "" {
+		return n
+	}
+	if h, err := os.Hostname(); err == nil && strings.TrimSpace(h) != "" {
+		return h
+	}
+	return "node"
+}
 
 func (c Config) abs(p string) string {
 	if p == "" || filepath.IsAbs(p) || p == ":memory:" {
@@ -161,6 +209,19 @@ func Resolve(dir string, ov Overrides) (Config, error) {
 	if v := os.Getenv("NEXUS_API_KEY_ENV"); v != "" {
 		cfg.Provider.APIKeyEnv = v
 	}
+	// NEXUS_HUB_SECRET_ENV carries a variable NAME, like every other *_ENV key.
+	if v := os.Getenv("NEXUS_HUB_URL"); v != "" {
+		cfg.Hub.URL = v
+	}
+	if v := os.Getenv("NEXUS_HUB_NODE"); v != "" {
+		cfg.Hub.Node = v
+	}
+	if v := os.Getenv("NEXUS_HUB_SECRET_ENV"); v != "" {
+		cfg.Hub.SecretEnv = v
+	}
+	if v := os.Getenv("NEXUS_HUB_TOKEN_FILE"); v != "" {
+		cfg.Hub.TokenFile = v
+	}
 
 	if ov.Agents != "" {
 		cfg.Agents = ov.Agents
@@ -176,6 +237,18 @@ func Resolve(dir string, ov Overrides) (Config, error) {
 	}
 	if ov.Port != 0 {
 		cfg.Port = ov.Port
+	}
+	if ov.HubURL != "" {
+		cfg.Hub.URL = ov.HubURL
+	}
+	if ov.HubNode != "" {
+		cfg.Hub.Node = ov.HubNode
+	}
+	if ov.HubSecretEnv != "" {
+		cfg.Hub.SecretEnv = ov.HubSecretEnv
+	}
+	if ov.HubTokenFile != "" {
+		cfg.Hub.TokenFile = ov.HubTokenFile
 	}
 	return cfg, nil
 }
@@ -202,6 +275,18 @@ func mergeFile(dst *Config, file Config) {
 	}
 	if file.Provider.APIKeyEnv != "" {
 		dst.Provider.APIKeyEnv = file.Provider.APIKeyEnv
+	}
+	if file.Hub.URL != "" {
+		dst.Hub.URL = file.Hub.URL
+	}
+	if file.Hub.Node != "" {
+		dst.Hub.Node = file.Hub.Node
+	}
+	if file.Hub.SecretEnv != "" {
+		dst.Hub.SecretEnv = file.Hub.SecretEnv
+	}
+	if file.Hub.TokenFile != "" {
+		dst.Hub.TokenFile = file.Hub.TokenFile
 	}
 	if len(file.Tokens) > 0 {
 		dst.Tokens = file.Tokens
