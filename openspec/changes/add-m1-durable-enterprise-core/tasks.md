@@ -45,17 +45,17 @@ wire them into the server and CLI and land last.
 
 ## 3. LLM gateway (internal/gateway)
 
-- [ ] 3.1 OpenAI-dialect proxy: strip caller bearer, inject key from env var
+- [x] 3.1 OpenAI-dialect proxy: strip caller bearer, inject key from env var
       NAME, proxy, meter usage from the response (S1 ported, httptest upstream).
-- [ ] 3.2 Anthropic-dialect leg: x-api-key injection (S1 friction #2).
-- [ ] 3.3 Model allowlist per token; denial is terminal and machine-readable.
-- [ ] 3.4 Budgets: per-token and per-agent counters with reset windows; over
+- [x] 3.2 Anthropic-dialect leg: x-api-key injection (S1 friction #2).
+- [x] 3.3 Model allowlist per token; denial is terminal and machine-readable.
+- [x] 3.4 Budgets: per-token and per-agent counters with reset windows; over
       budget returns a NON-retryable status (S1 friction #3) and is audited.
-- [ ] 3.5 Fallback chains: ordered candidates, advance on upstream 5xx/timeout
+- [x] 3.5 Fallback chains: ordered candidates, advance on upstream 5xx/timeout
       only, never on 4xx; the attempt sequence is audited.
-- [ ] 3.6 Response cache: normalized-request hash + TTL, opt-in per token, hit
+- [x] 3.6 Response cache: normalized-request hash + TTL, opt-in per token, hit
       metered as a hit (cost 0); streaming responses never cached.
-- [ ] 3.7 Audit + ledger rows written for every call, including denials; keys
+- [x] 3.7 Audit + ledger rows written for every call, including denials; keys
       never appear in any row, log, or error.
 
 ## 4. Hub + enrollment (internal/hub)
