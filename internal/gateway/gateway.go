@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/muthuishere/agentic-nexus/internal/authz"
+	"github.com/muthuishere/agentic-nexus/internal/notify"
 )
 
 // Request headers the node sets for attribution, and response headers the
@@ -77,6 +78,10 @@ type Config struct {
 	AttemptTimeout time.Duration
 	// MaxBodyBytes bounds the request body (default 8 MiB).
 	MaxBodyBytes int64
+
+	// Notify, when set, is called on a TERMINAL budget denial — a func rather
+	// than a dispatcher so the gateway cannot be slowed or failed by a notifier.
+	Notify func(notify.Event)
 
 	Client *http.Client
 	Now    func() time.Time
@@ -246,6 +251,12 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, d dialect) {
 		}
 		if s.limit.exceeds(usage) {
 			c.row.BudgetSubject = string(s.subj.Kind)
+			if g.cfg.Notify != nil {
+				// Only the terminal denial notifies — never the lookup-failure
+				// path above, which is our fault, not the caller's budget.
+				g.cfg.Notify(notify.BudgetBreached(id.Tenant, c.row.Agent, c.row.BudgetSubject,
+					string(s.subj.Kind)+" budget exhausted for this window"))
+			}
 			g.deny(w, r, c, ReasonBudgetExceeded, string(s.subj.Kind)+" budget exhausted for this window")
 			return
 		}

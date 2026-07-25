@@ -10,6 +10,7 @@ import (
 
 	"github.com/muthuishere/agentic-nexus/internal/grounding"
 	"github.com/muthuishere/agentic-nexus/internal/manifest"
+	"github.com/muthuishere/agentic-nexus/internal/notify"
 )
 
 // RunStatus is the lifecycle of a whole workflow run.
@@ -88,6 +89,12 @@ type Engine struct {
 	Invoke Invoke
 	// Getenv is injectable for ${env.NAME} refs (nil ⇒ os.Getenv).
 	Getenv func(string) string
+	// Notify, when set, is called when a run suspends awaiting an event — the
+	// one moment a workflow needs a human and cannot ask for one itself.
+	Notify func(notify.Event)
+	// Name labels notifications with the workflow; set by the caller that owns
+	// the graph. Tenant labels them for multi-tenant hubs.
+	Tenant string
 
 	mu  sync.Mutex
 	log []string
@@ -179,7 +186,7 @@ func (e *Engine) walk(ctx context.Context, g *Graph, runID string, input map[str
 		case n.Uses != "":
 			err = e.runStep(ctx, runID, n.ID, n.Step(), input, outputs, nil, false)
 		case n.Wait != "":
-			err = e.runWait(runID, n, outputs)
+			err = e.runWait(runID, g.Name, n, outputs)
 		case len(n.Parallel) > 0:
 			err = e.runParallel(ctx, g, runID, n.Parallel, input, outputs)
 		case len(n.Branch) > 0:
@@ -320,7 +327,7 @@ func (e *Engine) failStep(runID, id string, attempt int, in map[string]any, err 
 	return err
 }
 
-func (e *Engine) runWait(runID string, n FlowNode, outputs map[string]map[string]any) error {
+func (e *Engine) runWait(runID, workflowName string, n FlowNode, outputs map[string]map[string]any) error {
 	e.mu.Lock()
 	_, done := outputs[n.ID]
 	e.mu.Unlock()
@@ -337,6 +344,11 @@ func (e *Engine) runWait(runID string, n FlowNode, outputs map[string]map[string
 		}
 		if err := e.Store.SetRunStatus(runID, RunSuspended); err != nil {
 			return err
+		}
+		if e.Notify != nil {
+			// n.Wait is exactly the event name ResumeEvent expects, so the
+			// notification tells a human how to unblock the run.
+			e.Notify(notify.WorkflowAwaitingApproval(workflowName, runID, n.ID, n.Wait, e.Tenant))
 		}
 		return ErrSuspended
 	}

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/muthuishere/agentic-nexus/internal/manifest"
+	"github.com/muthuishere/agentic-nexus/internal/notify"
 )
 
 // memStore is the in-memory stand-in for internal/store's durable
@@ -626,5 +627,50 @@ func TestVerifyModeConstantsMatchTheManifest(t *testing.T) {
 		if err := validVerify(m); err != nil {
 			t.Fatalf("manifest mode %q rejected by the workflow validator: %v", m, err)
 		}
+	}
+}
+
+// TestSuspensionNotifiesWithWhatIsNeededToResume: a workflow that parks on a
+// human cannot ask for one itself, so the notification has to carry everything
+// needed to unblock it — the run id and the exact event name ResumeEvent wants.
+func TestSuspensionNotifiesWithWhatIsNeededToResume(t *testing.T) {
+	g := compile(t, `
+name: hitl
+flow:
+  - {id: draft, uses: "tool:draft"}
+  - {id: gate, wait: approval}
+`)
+	st, rec := newMemStore(), newRecorder()
+	var events []notify.Event
+	e := &Engine{Store: st, Invoke: rec.invoke, Tenant: "acme",
+		Notify: func(ev notify.Event) { events = append(events, ev) }}
+
+	if _, err := e.Start(context.Background(), g, "run-n1", nil); !errors.Is(err, ErrSuspended) {
+		t.Fatalf("want ErrSuspended, got %v", err)
+	}
+	if len(events) != 1 {
+		t.Fatalf("want one notification, got %d: %+v", len(events), events)
+	}
+	got := events[0]
+	if got.Kind != notify.KindWorkflowAwaitingApproval || got.RunID != "run-n1" ||
+		got.Workflow != "hitl" || got.Step != "gate" || got.ResumeEvent != "approval" || got.Tenant != "acme" {
+		t.Fatalf("notification = %+v", got)
+	}
+
+	// Resuming must not notify again — a delivered approval is not a new request.
+	events = nil
+	if _, err := e.ResumeEvent(context.Background(), g, "run-n1", "approval", map[string]any{"by": "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 0 {
+		t.Fatalf("resume should not re-notify: %+v", events)
+	}
+}
+
+func TestNoNotifierIsNotAPanic(t *testing.T) {
+	g := compile(t, "name: hitl\nflow:\n  - {id: gate, wait: approval}\n")
+	st, rec := newMemStore(), newRecorder()
+	if _, err := NewEngine(st, rec.invoke).Start(context.Background(), g, "run-n2", nil); !errors.Is(err, ErrSuspended) {
+		t.Fatalf("err = %v", err)
 	}
 }

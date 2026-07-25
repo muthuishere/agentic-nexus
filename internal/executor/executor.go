@@ -20,6 +20,7 @@ import (
 	"github.com/muthuishere/agentic-nexus/internal/discovery"
 	"github.com/muthuishere/agentic-nexus/internal/grounding"
 	"github.com/muthuishere/agentic-nexus/internal/manifest"
+	"github.com/muthuishere/agentic-nexus/internal/notify"
 	"github.com/muthuishere/agentic-nexus/internal/runtime"
 	"github.com/muthuishere/agentic-nexus/internal/store"
 )
@@ -40,6 +41,13 @@ type Executor struct {
 	RunConfig runtime.RunConfig
 	// ExtraTools builds additional per-agent platform tools (cron tool).
 	ExtraTools discovery.ToolBuilder
+	// Notify, when set, is called with platform notification events. It is a
+	// plain func rather than a *notify.Dispatcher so a failing notifier can
+	// never be on a run's critical path — the dispatcher's own contract is
+	// non-blocking, and this keeps that guarantee visible here.
+	Notify func(notify.Event)
+	// Tenant labels the runs this executor produces (multi-tenant hubs).
+	Tenant string
 }
 
 // RunOutcome is the completed run's record.
@@ -152,6 +160,9 @@ func (x *Executor) ExecuteRequest(ctx context.Context, entry *discovery.Entry, r
 
 // finish persists the terminal row and emits the final status.
 func (x *Executor) finish(o RunOutcome, started time.Time, emit func(t, d string)) (RunOutcome, error) {
+	if o.Status == store.RunFailed && x.Notify != nil {
+		x.Notify(notify.RunFailed(o.RunID, o.Agent, x.Tenant, o.Answer))
+	}
 	if x.Store != nil {
 		if err := x.Store.FinishRun(o.RunID, o.Status, o.Answer, o.Tokens, o.Turns, o.Verdict, time.Now().UTC()); err != nil {
 			return o, fmt.Errorf("finish run: %w", err)

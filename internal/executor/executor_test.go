@@ -12,6 +12,7 @@ import (
 
 	"github.com/muthuishere/agentic-nexus/internal/discovery"
 	"github.com/muthuishere/agentic-nexus/internal/grounding"
+	"github.com/muthuishere/agentic-nexus/internal/notify"
 	"github.com/muthuishere/agentic-nexus/internal/runtime"
 	"github.com/muthuishere/agentic-nexus/internal/store"
 )
@@ -281,5 +282,45 @@ func TestCallerSuppliedEvidenceIsVerifiedAgainst(t *testing.T) {
 				t.Fatal("supplied evidence missing from the run record")
 			}
 		})
+	}
+}
+
+// TestFailedRunNotifies pins the run-failed hook, and that a successful run does
+// not cry wolf.
+func TestFailedRunNotifies(t *testing.T) {
+	e := setupAgent(t, "does: helps\n", "")
+	broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	t.Cleanup(broken.Close)
+
+	var events []notify.Event
+	x := newExecutor(t, broken.URL)
+	x.Tenant = "acme"
+	x.Notify = func(ev notify.Event) { events = append(events, ev) }
+
+	out, err := x.Execute(context.Background(), e, NewRunID(), "hi", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Status != store.RunFailed {
+		t.Fatalf("expected a failed run, got %s", out.Status)
+	}
+	if len(events) != 1 || events[0].Kind != notify.KindRunFailed ||
+		events[0].RunID != out.RunID || events[0].Tenant != "acme" {
+		t.Fatalf("notification = %+v", events)
+	}
+
+	// A succeeding run must not notify.
+	ok := httptest.NewServer((&fakeLLM{finalAnswer: "fine"}).handler())
+	t.Cleanup(ok.Close)
+	x2 := newExecutor(t, ok.URL)
+	var quiet []notify.Event
+	x2.Notify = func(ev notify.Event) { quiet = append(quiet, ev) }
+	if _, err := x2.Execute(context.Background(), e, NewRunID(), "hi", nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(quiet) != 0 {
+		t.Fatalf("a successful run must not notify: %+v", quiet)
 	}
 }
