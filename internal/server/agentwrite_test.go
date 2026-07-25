@@ -319,3 +319,57 @@ func TestRawManifestIsReadScopedAndScoped404(t *testing.T) {
 		})
 	}
 }
+
+// TestRawManifestStaysReadableWhenTheFolderStopsCompiling locks in the property
+// that makes the raw-manifest route useful at the worst moment: after someone
+// saves a manifest that does not parse. Discovery keeps the last-good entry, and
+// the route reads current bytes from disk, so the editor can still load the
+// broken text and fix it — rather than 404ing precisely when the folder needs
+// repair through the surface meant to repair it.
+func TestRawManifestStaysReadableWhenTheFolderStopsCompiling(t *testing.T) {
+	s, root := writableServer(t)
+	path := filepath.Join(root, "agents", "helper", "agent.yaml")
+
+	broken := "does: helps people\nnonsense_key: true\n"
+	if err := os.WriteFile(path, []byte(broken), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The rescan rejects the folder — strict decode, unknown key.
+	if _, _, _, err := s.Registry.Scan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, le := range s.Registry.Errors() {
+		if strings.Contains(le.Err.Error(), "nonsense_key") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected the broken folder to be reported: %+v", s.Registry.Errors())
+	}
+
+	// And yet the raw bytes are still readable, so the editor can fix them.
+	w := do(t, s, "GET", "/api/agents/helper/manifest", "", "t-admin")
+	if w.Code != http.StatusOK {
+		t.Fatalf("a non-compiling folder must stay loadable: %d %s", w.Code, w.Body.String())
+	}
+	if got := decode(t, w)["manifest"]; got != broken {
+		t.Fatalf("manifest = %q, want the current (broken) bytes", got)
+	}
+
+	// Repairing it through the same surface works.
+	fixed := "does: helps people\n"
+	body, err := json.Marshal(map[string]any{"manifest": fixed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := do(t, s, "PUT", "/api/agents/helper", string(body), "t-admin"); w.Code != http.StatusOK {
+		t.Fatalf("repair: %d %s", w.Code, w.Body.String())
+	}
+	if _, _, _, err := s.Registry.Scan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Registry.Errors()) != 0 {
+		t.Fatalf("folder should compile after the repair: %+v", s.Registry.Errors())
+	}
+}
