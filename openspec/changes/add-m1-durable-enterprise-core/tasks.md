@@ -72,14 +72,14 @@ wire them into the server and CLI and land last.
 
 ## 5. Observability (internal/obs)
 
-- [ ] 5.1 OTel bridge on the four toolnexus hooks: `agent.turn` → `llm.call` /
+- [x] 5.1 OTel bridge on the four toolnexus hooks: `agent.turn` → `llm.call` /
       `tool.call` with model, turns, token counts, durations, errors (S5 ported,
       asserted against an in-memory span recorder).
-- [ ] 5.2 `/metrics` Prometheus text merging platform families with toolnexus's
+- [x] 5.2 `/metrics` Prometheus text merging platform families with toolnexus's
       `Client.Metrics()`; duplicate families merged by name (S6 ported).
-- [ ] 5.3 Cost ledger writer + aggregate queries by tenant/agent/model/token/node
+- [x] 5.3 Cost ledger writer + aggregate queries by tenant/agent/model/token/node
       (the numbers the M2 ops view will render).
-- [ ] 5.4 OTLP export configured (endpoint/headers from env), disabled by default;
+- [x] 5.4 OTLP export configured (endpoint/headers from env), disabled by default;
       no-op when unset.
 
 ## 6. Self-extension (internal/selfext)
