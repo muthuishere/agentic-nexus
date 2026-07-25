@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"net"
 	"net/http"
@@ -73,6 +74,22 @@ type Server struct {
 	// carries tenant, agent and token-id labels, so it is read-scoped until an
 	// operator explicitly opts out.
 	MetricsPublic bool
+
+	// ---- M2 ----
+
+	// Dashboard mounts the embedded React UI at "/" (task 1.3). False ⇒ NO
+	// dashboard routes exist at all: an unknown path falls through to the mux's
+	// own 404 exactly as it did before M2.
+	Dashboard bool
+	// DashboardFS overrides the embedded asset tree (nil ⇒ internal/web's
+	// embedded bundle). Used by tests and by an operator serving a bundle from
+	// disk during UI development.
+	DashboardFS fs.FS
+	// DashboardCSP overrides the Content-Security-Policy on HTML responses
+	// ("" ⇒ web.DefaultCSP, web.CSPOff ⇒ none).
+	DashboardCSP string
+	// Version is the binary version reported by /api/capabilities ("" ⇒ omitted).
+	Version string
 
 	// Policies is the per-tenant policy layer of request-context DI (design D5).
 	Policies map[string]TenantPolicy
@@ -209,6 +226,9 @@ func (s *Server) Handler() http.Handler {
 
 	mux.Handle("GET /api/routes", s.auth(authz.ScopeRead, false, http.HandlerFunc(s.listRoutes)))
 
+	// Capability report (task 1.4): read-scoped like every other read route.
+	mux.Handle("GET /api/capabilities", s.auth(authz.ScopeRead, false, http.HandlerFunc(s.capabilities)))
+
 	// Metrics (task 7.3): read-scoped unless an operator opts into public.
 	mux.Handle("GET /metrics", s.metricsHandler())
 
@@ -236,6 +256,21 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("/.well-known/agent-card.json", proxy)
 	mux.Handle("POST /mcp", proxy)
 	mux.Handle("POST /a2a", proxy)
+
+	// Embedded dashboard (task 1.3), mounted LAST and at the widest pattern so
+	// every route above wins the match. It is served WITHOUT a token: the shell
+	// has to load before a user can present one, and it contains no data — every
+	// byte it then reads comes from an authenticated API call. The handler
+	// itself refuses the API namespaces, so a mis-typed API path still 404s as
+	// an API path instead of quietly returning HTML.
+	//
+	// The pattern is method-less on purpose: a method-qualified "GET /" is
+	// REJECTED by net/http as conflicting with the method-less
+	// "/.well-known/agent-card.json" above. The handler does the method check
+	// itself (GET/HEAD serve, anything else 405) after the API-namespace check.
+	if s.Dashboard {
+		mux.Handle("/", s.dashboardHandler())
+	}
 	return mux
 }
 

@@ -6,13 +6,13 @@ working with no npm installed** — that is a test, not an aspiration.
 
 ## 1. Embed + serve (internal/web)
 
-- [ ] 1.1 `embed.FS` asset handler with SPA fallback (unknown path → index.html,
+- [x] 1.1 `embed.FS` asset handler with SPA fallback (unknown path → index.html,
       but `/api/*` and `/metrics` never swallowed); committed placeholder page so
       a no-npm build compiles and serves.
-- [ ] 1.2 Content types, cache headers (hashed assets immutable, index.html
+- [x] 1.2 Content types, cache headers (hashed assets immutable, index.html
       no-store), gzip pass-through for pre-compressed assets.
-- [ ] 1.3 Mount in the server behind a `Dashboard bool`; off ⇒ no routes.
-- [ ] 1.4 `GET /api/capabilities`: which modes/routes exist, so the UI adapts
+- [x] 1.3 Mount in the server behind a `Dashboard bool`; off ⇒ no routes.
+- [x] 1.4 `GET /api/capabilities`: which modes/routes exist, so the UI adapts
       instead of guessing (node vs fleet, gateway on/off, hub on/off).
 
 ## 2. React app (web/)

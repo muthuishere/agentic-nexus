@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>agentic-nexus</title>
+    <!--
+      PLACEHOLDER SHELL. Committed so `go build ./...` works with no npm
+      toolchain present (openspec add-m2-faces, dashboard spec: "Go build
+      without npm"). `task web` replaces this file and adds dist/assets/ with
+      the real Vite bundle. Everything here is inline and self-contained: no
+      CDN, no external font, no remote image — the page must render offline and
+      under a strict CSP.
+    -->
+    <style>
+      :root { color-scheme: light dark; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        font: 15px/1.6 ui-sans-serif, system-ui, -apple-system, "Segoe UI",
+          Roboto, Helvetica, Arial, sans-serif;
+        background: #0b0e14;
+        color: #d7dce5;
+      }
+      main { max-width: 34rem; padding: 2rem; }
+      h1 { font-size: 1.35rem; margin: 0 0 0.75rem; letter-spacing: -0.01em; }
+      p { margin: 0 0 0.75rem; color: #9aa4b2; }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 0.9em;
+        background: #161b26;
+        border-radius: 4px;
+        padding: 0.1em 0.35em;
+      }
+      a { color: #7aa2f7; }
+      @media (prefers-color-scheme: light) {
+        body { background: #fbfcfd; color: #1c2330; }
+        p { color: #55606f; }
+        code { background: #eef1f5; }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>agentic-nexus</h1>
+      <p>
+        The dashboard bundle has not been built into this binary. This
+        placeholder ships so the Go build never needs an npm toolchain.
+      </p>
+      <p>
+        Build the UI with <code>task web</code> (writes
+        <code>internal/web/dist</code>), then rebuild the binary.
+      </p>
+      <p>
+        The API is already serving: try
+        <a href="/api/capabilities">/api/capabilities</a> and
+        <a href="/healthz">/healthz</a>.
+      </p>
+    </main>
+  </body>
+</html>
