@@ -4,8 +4,17 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"os"
 	"strings"
 	"time"
+
+	"github.com/muthuishere/agentic-nexus/internal/authz"
+	"github.com/muthuishere/agentic-nexus/internal/gateway"
+	"github.com/muthuishere/agentic-nexus/internal/hub"
+	"github.com/muthuishere/agentic-nexus/internal/obs"
+	"github.com/muthuishere/agentic-nexus/internal/steps"
+	"github.com/muthuishere/agentic-nexus/internal/storebind"
+	"github.com/muthuishere/agentic-nexus/internal/workflow"
 
 	"github.com/muthuishere/agentic-nexus/internal/discovery"
 	"github.com/muthuishere/agentic-nexus/internal/runtime"
@@ -58,6 +67,40 @@ func (a *App) serve(ctx context.Context, args []string, dev bool) error {
 		}
 	}
 
+	// Workflows: one durable engine over the real store, shared by the API and
+	// the CLI (task 7.1 needs all three of these or the routes answer 503).
+	wfReg, err := workflow.LoadDir(cfg.WorkflowsRoot())
+	if err != nil {
+		return err
+	}
+	for _, le := range wfReg.Errors() {
+		a.logf("workflow %s skipped: %v", le.File, le.Err)
+	}
+	runner := &steps.Runner{
+		Agents: p.registry, Executor: p.executor, Workflows: wfReg, Root: a.Dir,
+	}
+	engine := workflow.NewEngine(&storebind.WorkflowStore{Store: p.store}, runner.Invoke)
+	runner.Engine = engine
+
+	// Telemetry. OTLP is off unless the environment configures it, and a disabled
+	// config never builds an exporter.
+	otelCfg := obs.ConfigFromEnv(os.Getenv)
+	provider, err := obs.Setup(ctx, otelCfg)
+	if err != nil {
+		return fmt.Errorf("telemetry: %w", err)
+	}
+	defer func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = provider.Shutdown(shutCtx)
+	}()
+	if otelCfg.Enabled {
+		// Say this out loud rather than let an operator infer working traces from
+		// a configured endpoint: the bridge cannot attach yet (toolnexus exposes
+		// no Hooks/OnMetric on agents.Options — tasks.md 5.5).
+		a.logf("telemetry: OTLP configured, but agent runs do not emit spans yet (blocked upstream, see tasks.md 5.5)")
+	}
+
 	srv := &server.Server{
 		Registry:    p.registry,
 		Executor:    p.executor,
@@ -66,7 +109,31 @@ func (a *App) serve(ctx context.Context, args []string, dev bool) error {
 		Tokens:      tokens,
 		DevMode:     dev,
 		Passthrough: passthroughURL,
+		Workflows:   wfReg,
+		Engine:      engine,
+		Steps:       runner,
+		Metrics:     obs.NewMetrics(),
 		Logf:        a.logf,
+	}
+
+	// Hub mode: this server serves the fleet (ADR 0002).
+	if cfg.HubMode {
+		h, err := a.buildHub(cfg, tokens, p)
+		if err != nil {
+			return err
+		}
+		srv.Hub = h
+		a.logf("hub mode: enrollment, ingest and fleet routes mounted")
+	}
+
+	// LLM gateway: provider keys stay server-side, budgets and audit apply.
+	if cfg.Gateway.Enabled {
+		g, err := a.buildGateway(cfg, tokens, p)
+		if err != nil {
+			return err
+		}
+		srv.Gateway = g
+		a.logf("llm gateway: dialect endpoints mounted (keys read from the environment by name)")
 	}
 
 	ctx, cancel := context.WithCancel(ctx)
@@ -116,4 +183,64 @@ func agentNames(entries []*discovery.Entry) []string {
 		names = append(names, e.Name)
 	}
 	return names
+}
+
+// buildHub assembles hub mode over the durable fleet partition. Enrollment
+// secrets are resolved from the environment by NAME; a minted per-node token is
+// admitted to the platform token store so the node can immediately use it as its
+// API and gateway credential (ADR 0002 decision 1).
+func (a *App) buildHub(cfg Config, tokens *authz.Store, p *platform) (*hub.Hub, error) {
+	secrets := hub.NewSecrets()
+	for _, es := range cfg.EnrollSecrets {
+		value := os.Getenv(es.Env)
+		if es.Env == "" || value == "" {
+			a.logf("enrollment secret %q skipped: environment variable is unset", es.Env)
+			continue
+		}
+		tenant := es.Tenant
+		if tenant == "" {
+			tenant = "default"
+		}
+		secrets.Add(tenant, value)
+	}
+	if secrets.Len() == 0 {
+		// Refuse rather than serve an enrollment endpoint nobody can pass and,
+		// worse, one an operator believes is protecting something.
+		return nil, fmt.Errorf("hub mode needs at least one enroll_secrets entry whose environment variable is set")
+	}
+	return hub.New(&storebind.HubRegistry{Store: p.store}, secrets, tokens,
+		hub.WithTokenIssuer(func(t authz.Token) { tokens.Put(t) }),
+	)
+}
+
+// buildGateway assembles the LLM gateway. Upstreams carry env var NAMES only.
+func (a *App) buildGateway(cfg Config, tokens *authz.Store, p *platform) (*gateway.Gateway, error) {
+	upstreams := map[string]gateway.Upstream{
+		gateway.DialectOpenAI: {BaseURL: cfg.Provider.BaseURL, KeyEnv: cfg.Provider.APIKeyEnv},
+	}
+	if cfg.Gateway.Anthropic != "" {
+		upstreams[gateway.DialectAnthropic] = gateway.Upstream{
+			BaseURL: cfg.Gateway.Anthropic, KeyEnv: cfg.Gateway.AnthropicKeyEnv,
+		}
+	}
+	for dialect, u := range upstreams {
+		if u.KeyEnv == "" {
+			return nil, fmt.Errorf("gateway %s upstream needs the NAME of the env var holding its key", dialect)
+		}
+		if os.Getenv(u.KeyEnv) == "" {
+			// Fail at startup, not on the first call: a gateway that cannot
+			// authenticate upstream is a broken promise to every enrolled node.
+			return nil, fmt.Errorf("gateway %s upstream: %s is not set in the environment", dialect, u.KeyEnv)
+		}
+	}
+	return gateway.New(gateway.Config{
+		Tokens:    tokens,
+		Policies:  gateway.NewMemoryPolicies(),
+		Upstreams: upstreams,
+		Audit:     &storebind.GatewayAudit{Store: p.store},
+		Ledger:    &storebind.GatewayLedger{Store: p.store},
+		Budgets:   &storebind.GatewayBudgets{Store: p.store},
+		Cache:     &storebind.GatewayCache{Store: p.store},
+		Logf:      a.logf,
+	})
 }

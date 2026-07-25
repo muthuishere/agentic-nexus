@@ -135,6 +135,8 @@ func (a *App) flags(name string, args []string) (*flag.FlagSet, *Overrides, erro
 	fs.StringVar(&ov.Host, "host", "", "bind host")
 	fs.IntVar(&ov.Port, "port", 0, "bind port")
 	fs.StringVar(&ov.BaseURL, "base-url", "", "LLM endpoint base URL")
+	fs.BoolVar(&ov.HubMode, "hub-mode", false, "serve as the enterprise hub (enrollment, fleet, gateway)")
+	fs.BoolVar(&ov.Gateway, "gateway", false, "serve the LLM gateway (server-side provider keys)")
 	fs.StringVar(&ov.HubURL, "hub", "", "enterprise hub base URL")
 	fs.StringVar(&ov.HubNode, "node", "", "this node's name in the fleet")
 	fs.StringVar(&ov.HubSecretEnv, "secret-env", "", "NAME of the env var holding the enrollment secret")

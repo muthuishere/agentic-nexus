@@ -20,6 +20,7 @@ import (
 	"github.com/muthuishere/agentic-nexus/internal/authz"
 	"github.com/muthuishere/agentic-nexus/internal/discovery"
 	"github.com/muthuishere/agentic-nexus/internal/executor"
+	"github.com/muthuishere/agentic-nexus/internal/gateway"
 	"github.com/muthuishere/agentic-nexus/internal/hub"
 	"github.com/muthuishere/agentic-nexus/internal/obs"
 	"github.com/muthuishere/agentic-nexus/internal/steps"
@@ -60,6 +61,11 @@ type Server struct {
 	// the rest of the API is untouched (ADR 0002 — the hub is a role a node
 	// takes on, not a separate binary).
 	Hub *hub.Hub
+
+	// Gateway, when non-nil, mounts the LLM gateway's dialect endpoints
+	// (ADR 0002 decision 1). It brings its own auth: the gateway enforces the
+	// caller's scope, model allowlist and budget itself.
+	Gateway *gateway.Gateway
 
 	// Metrics serves the Prometheus page (nil ⇒ /metrics 503).
 	Metrics *obs.Metrics
@@ -218,6 +224,11 @@ func (s *Server) Handler() http.Handler {
 		for pattern, h := range s.Hub.Routes() {
 			mux.Handle(pattern, h)
 		}
+	}
+
+	// LLM gateway (ADR 0002 decision 1): mounts its own dialect prefixes.
+	if s.Gateway != nil {
+		s.Gateway.Mount(mux)
 	}
 
 	// A2A/MCP passthrough (toolnexus Toolkit.Serve on loopback).

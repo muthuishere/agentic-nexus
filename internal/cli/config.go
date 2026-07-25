@@ -50,6 +50,22 @@ type HubConfig struct {
 	TokenFile string `yaml:"token_file"`
 }
 
+// EnrollSecretConfig declares one enrollment secret for HUB MODE. As everywhere
+// else, Env is the NAME of the variable holding the secret — never the secret.
+type EnrollSecretConfig struct {
+	Env    string `yaml:"env"`
+	Tenant string `yaml:"tenant"`
+}
+
+// GatewayConfig turns on the LLM gateway (ADR 0002 decision 1). Upstreams name
+// the env var holding each provider credential; no value lives here.
+type GatewayConfig struct {
+	Enabled   bool   `yaml:"enabled"`
+	Anthropic string `yaml:"anthropic_base_url"`
+	// AnthropicKeyEnv is the NAME of the variable holding the anthropic key.
+	AnthropicKeyEnv string `yaml:"anthropic_api_key_env"`
+}
+
 // Config is the resolved platform configuration.
 type Config struct {
 	Agents    string        `yaml:"agents"`
@@ -60,6 +76,15 @@ type Config struct {
 	Provider  Provider      `yaml:"provider"`
 	Hub       HubConfig     `yaml:"hub"`
 	Tokens    []TokenConfig `yaml:"tokens"`
+
+	// HubMode makes THIS server the hub: enrollment, ingest and fleet routes.
+	// (Config.Hub above is the node-side "which hub do I join" setting — the two
+	// are deliberately separate: a node joins a hub, a hub serves nodes.)
+	HubMode bool `yaml:"hub_mode"`
+	// EnrollSecrets are the enrollment secrets hub mode accepts.
+	EnrollSecrets []EnrollSecretConfig `yaml:"enroll_secrets"`
+	// Gateway configures the LLM gateway (hub mode's reason for existing).
+	Gateway GatewayConfig `yaml:"gateway"`
 
 	// Dir is the project directory the config was resolved against.
 	Dir string `yaml:"-"`
@@ -97,6 +122,10 @@ type Overrides struct {
 	HubNode      string
 	HubSecretEnv string
 	HubTokenFile string
+	// HubMode / Gateway are SERVER-side roles (serve --hub-mode --gateway),
+	// distinct from the node-side Hub* fields above which say which hub to join.
+	HubMode bool
+	Gateway bool
 }
 
 // Addr is the host:port the server binds.
@@ -206,6 +235,12 @@ func Resolve(dir string, ov Overrides) (Config, error) {
 	if v := os.Getenv("NEXUS_BASE_URL"); v != "" {
 		cfg.Provider.BaseURL = v
 	}
+	if v := os.Getenv("NEXUS_HUB_MODE"); v != "" {
+		cfg.HubMode = v == "1" || strings.EqualFold(v, "true")
+	}
+	if v := os.Getenv("NEXUS_GATEWAY"); v != "" {
+		cfg.Gateway.Enabled = v == "1" || strings.EqualFold(v, "true")
+	}
 	if v := os.Getenv("NEXUS_API_KEY_ENV"); v != "" {
 		cfg.Provider.APIKeyEnv = v
 	}
@@ -237,6 +272,12 @@ func Resolve(dir string, ov Overrides) (Config, error) {
 	}
 	if ov.Port != 0 {
 		cfg.Port = ov.Port
+	}
+	if ov.HubMode {
+		cfg.HubMode = true
+	}
+	if ov.Gateway {
+		cfg.Gateway.Enabled = true
 	}
 	if ov.HubURL != "" {
 		cfg.Hub.URL = ov.HubURL
@@ -290,5 +331,20 @@ func mergeFile(dst *Config, file Config) {
 	}
 	if len(file.Tokens) > 0 {
 		dst.Tokens = file.Tokens
+	}
+	if file.HubMode {
+		dst.HubMode = true
+	}
+	if len(file.EnrollSecrets) > 0 {
+		dst.EnrollSecrets = file.EnrollSecrets
+	}
+	if file.Gateway.Enabled {
+		dst.Gateway.Enabled = true
+	}
+	if file.Gateway.Anthropic != "" {
+		dst.Gateway.Anthropic = file.Gateway.Anthropic
+	}
+	if file.Gateway.AnthropicKeyEnv != "" {
+		dst.Gateway.AnthropicKeyEnv = file.Gateway.AnthropicKeyEnv
 	}
 }
