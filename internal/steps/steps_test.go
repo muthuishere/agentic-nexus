@@ -1,0 +1,184 @@
+package steps
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/muthuishere/agentic-nexus/internal/workflow"
+)
+
+func TestHTTPStep(t *testing.T) {
+	var gotMethod, gotBody, gotHeader string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod, gotHeader = r.Method, r.Header.Get("X-Test")
+		buf := make([]byte, r.ContentLength)
+		if r.ContentLength > 0 {
+			r.Body.Read(buf)
+			gotBody = string(buf)
+		}
+		switch r.URL.Path {
+		case "/json":
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(`{"ok":true,"n":2}`))
+		case "/boom":
+			http.Error(w, "nope", http.StatusInternalServerError)
+		default:
+			w.Write([]byte("plain"))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	r := &Runner{HTTP: srv.Client()}
+	ctx := context.Background()
+
+	t.Run("json response is parsed and raw body kept", func(t *testing.T) {
+		out, err := r.Invoke(ctx, workflow.KindHTTP, "", map[string]any{"url": srv.URL + "/json"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out["status"] != 200 || !strings.Contains(out["body"].(string), `"ok":true`) {
+			t.Fatalf("out = %#v", out)
+		}
+		parsed, ok := out["json"].(map[string]any)
+		if !ok || parsed["n"] != float64(2) {
+			t.Fatalf("json not parsed: %#v", out["json"])
+		}
+	})
+
+	t.Run("method, body and headers are sent", func(t *testing.T) {
+		_, err := r.Invoke(ctx, workflow.KindHTTP, "", map[string]any{
+			"url":     srv.URL + "/plain",
+			"method":  "post",
+			"body":    map[string]any{"a": 1},
+			"headers": map[string]any{"X-Test": "yes"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gotMethod != "POST" || gotHeader != "yes" || !strings.Contains(gotBody, `"a":1`) {
+			t.Fatalf("method=%q header=%q body=%q", gotMethod, gotHeader, gotBody)
+		}
+	})
+
+	t.Run("non-2xx is a step failure", func(t *testing.T) {
+		// A failed HTTP call must surface as an error so the step's retry or
+		// continue policy can act on it.
+		if _, err := r.Invoke(ctx, workflow.KindHTTP, "", map[string]any{"url": srv.URL + "/boom"}); err == nil {
+			t.Fatal("want an error for a 500 response")
+		}
+	})
+
+	t.Run("url is required", func(t *testing.T) {
+		if _, err := r.Invoke(ctx, workflow.KindHTTP, "", map[string]any{}); err == nil {
+			t.Fatal("want an error when url is missing")
+		}
+	})
+}
+
+func TestUnavailableDependenciesFailCleanly(t *testing.T) {
+	// A zero-value Runner must explain itself, not panic — this is what a
+	// context missing agents or workflows looks like.
+	r := &Runner{}
+	tests := []struct {
+		kind   workflow.StepKind
+		target string
+		in     map[string]any
+	}{
+		{workflow.KindAgent, "support", map[string]any{"prompt": "hi"}},
+		{workflow.KindTool, "support.cron_list", nil},
+		{workflow.KindWorkflow, "other", nil},
+		{workflow.StepKind("nonsense"), "", nil},
+	}
+	for _, tc := range tests {
+		t.Run(string(tc.kind), func(t *testing.T) {
+			if _, err := r.Invoke(context.Background(), tc.kind, tc.target, tc.in); err == nil {
+				t.Fatal("want an error, got none")
+			}
+		})
+	}
+}
+
+func TestToolTargetMustNameAnAgent(t *testing.T) {
+	r := &Runner{}
+	if _, err := r.Invoke(context.Background(), workflow.KindTool, "cron_list", nil); err == nil ||
+		!strings.Contains(err.Error(), "<agent>.<tool>") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestSubWorkflowNestingIsBounded(t *testing.T) {
+	// A workflow calling another that calls back is legal per file, but must not
+	// recurse without limit. (Direct self-reference is rejected at compile time;
+	// this is the mutual case.)
+	a, err := workflow.CompileYAML([]byte("name: a\nflow:\n  - {id: s, uses: \"workflow:b\"}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := workflow.CompileYAML([]byte("name: b\nflow:\n  - {id: s, uses: \"workflow:a\"}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := &workflow.Registry{}
+	reg.Add(a, "a.yaml")
+	reg.Add(b, "b.yaml")
+
+	ids := 0
+	r := &Runner{Workflows: reg, MaxDepth: 3, NewRunID: func() string {
+		ids++
+		return "sub-" + string(rune('a'+ids))
+	}}
+	engine := workflow.NewEngine(newMemStore(), r.Invoke)
+	r.Engine = engine
+
+	_, err = engine.Start(context.Background(), a, "root", nil)
+	if err == nil || !strings.Contains(err.Error(), "nesting exceeded") {
+		t.Fatalf("want a nesting-bound error, got %v", err)
+	}
+}
+
+// memStore is a minimal workflow.Store for the sub-workflow test.
+type memStore struct {
+	runs  map[string]string
+	steps map[string]map[string]workflow.StepState
+}
+
+func newMemStore() *memStore {
+	return &memStore{runs: map[string]string{}, steps: map[string]map[string]workflow.StepState{}}
+}
+
+func (m *memStore) CreateRun(runID, name string, _ map[string]any) error {
+	m.runs[runID] = name
+	m.steps[runID] = map[string]workflow.StepState{}
+	return nil
+}
+
+func (m *memStore) GetRun(runID string) (string, workflow.RunStatus, map[string]any, error) {
+	name, ok := m.runs[runID]
+	if !ok {
+		return "", "", nil, errNoRun
+	}
+	return name, workflow.RunRunning, nil, nil
+}
+
+func (m *memStore) SetRunStatus(string, workflow.RunStatus) error { return nil }
+
+func (m *memStore) SetStep(runID, stepID string, status workflow.StepStatus, out map[string]any, _ workflow.StepMeta) error {
+	if m.steps[runID] == nil {
+		m.steps[runID] = map[string]workflow.StepState{}
+	}
+	m.steps[runID][stepID] = workflow.StepState{Status: status, Output: out}
+	return nil
+}
+
+func (m *memStore) LoadSteps(runID string) (map[string]workflow.StepState, error) {
+	return m.steps[runID], nil
+}
+
+func (m *memStore) PutEvent(string, string, map[string]any) error { return nil }
+
+func (m *memStore) GetEvent(string, string) (map[string]any, bool, error) { return nil, false, nil }
+
+var errNoRun = errors.New("no such run")
