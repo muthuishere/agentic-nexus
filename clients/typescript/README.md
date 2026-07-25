@@ -54,19 +54,41 @@ console.log(flaggedClaims(scores));
 | --- | --- | --- |
 | — | `health()` | `GET /healthz` |
 | — | `capabilities()` | `GET /api/capabilities` (`{}` on 404) |
-| `agents` | `list`, `get`, `run` | `GET /api/agents`, `GET /api/agents/{name}`, `POST /api/agents/{name}/runs` |
+| `agents` | `list`, `get`, `run`, `create`, `update` | `GET`/`POST /api/agents`, `GET`/`PUT /api/agents/{name}`, `POST /api/agents/{name}/runs` |
 | `runs` | `list`, `get`, `stream` | `GET /api/runs`, `GET /api/runs/{id}`, `GET /api/runs/{id}/stream` |
 | `workflows` | `list`, `get`, `run` | `GET /api/workflows`, `GET /api/workflows/{name}`, `POST /api/workflows/{name}/runs` |
 | `workflowRuns` | `list`, `get`, `stream`, `resume` | `GET/POST /api/workflow-runs…` |
 | `schedules` | `list`, `create`, `delete` | `GET/POST /api/schedules`, `DELETE /api/schedules/{id}` |
+| `cost` | `list`, `by`, `budgets` | `GET /api/cost`, `GET /api/cost/by/{dimension}`, `GET /api/cost/budgets` |
 | `routes` | `list` | `GET /api/routes` |
 | `fleet` | `get`, `node` | `GET /fleet`, `GET /fleet/nodes/{node}` (hub mode only) |
 | `metrics` | `raw`, `series` | `GET /metrics` |
 
-There is deliberately **no method for a route the platform does not mount**. In
-particular the cost ledger (`store.CostEntry`) and the notification
-subscriptions (`notify.Dispatcher`) have types here but no accessor, because no
-HTTP route returns them yet.
+There is deliberately **no method for a route the platform does not mount**. The
+notification subscriptions (`notify.Dispatcher`) have no accessor for exactly that
+reason — no HTTP route returns them yet.
+
+### Cost, and the one number not to recompute
+
+`cost.list()` returns `total` alongside `entries`. **Use `total`.** It covers the
+whole filtered slice, while `entries` is a page (default 100, max 1000), so summing
+the rows you received under-reports spend the moment the ledger outgrows one page —
+silently. `cost.by(dimension)`'s groups do sum to its `total`; that is the
+reconciliation guarantee. An unpriced model yields `cost_usd: 0` with the row still
+present, so never substitute an estimate.
+
+### Writing agent folders
+
+`agents.create` / `agents.update` write `agent.yaml` on disk. Three behaviours worth
+knowing:
+
+- include `managed: ui` in the manifest yourself — the server does not inject it,
+  because injecting a key would make the returned diff describe something you never
+  sent;
+- a byte-identical manifest answers 200 with `unchanged: true`. That is a **success**;
+- `agent_code_managed` (409) means the repository owns the folder. It is not a
+  permission problem — no token can write it — so check `AgentSummary.editable`
+  before offering the control rather than discovering it from the error.
 
 ## Streaming and resume
 
@@ -101,6 +123,9 @@ try {
   }
 }
 ```
+
+Agent-write and resume reasons: `agent_code_managed`, `agent_exists`,
+`invalid_manifest`, `wrong_resume_event`.
 
 `gateway` reasons (`model_missing`, `model_not_allowed`, `budget_exceeded`,
 `agent_not_permitted`, `no_gateway_policy`, `bad_request`, `provider_key_missing`,

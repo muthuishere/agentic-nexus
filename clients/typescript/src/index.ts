@@ -35,6 +35,8 @@ export type { FetchLike, StreamEvent, StreamHandlers, StreamOptions, StreamResul
 export { SSEDecoder } from "./sse.js";
 export type { SSEFrame } from "./sse.js";
 
+export { formatBurn, isEditable } from "./agents.js";
+
 export {
   GROUNDED_GATE_SCORER,
   explainVerdict,

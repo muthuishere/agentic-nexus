@@ -16,10 +16,18 @@
 import { NexusAbortError, NexusError, NexusReason, errorFromResponse, networkError } from "./errors.js";
 import { streamSSE, type FetchLike, type StreamOptions, type StreamResult } from "./stream.js";
 import type {
+  AgentCreateRequest,
   AgentDetail,
   AgentListResponse,
   AgentSummary,
+  AgentUpdateRequest,
+  AgentWriteResult,
+  BudgetsResponse,
   Capabilities,
+  CostByResponse,
+  CostDimension,
+  CostFilter,
+  CostResponse,
   Fleet,
   FleetNode,
   MetricSeries,
@@ -217,6 +225,31 @@ export class NexusClient {
      */
     run: (name: string, body: { prompt: string } & Record<string, unknown>, opts: StreamOptions = {}) =>
       this.startRunStream(`/api/agents/${encodeURIComponent(name)}/runs`, body, opts),
+
+    /**
+     * `POST /api/agents` — writes a NEW agent folder on disk (write scope).
+     *
+     * `manifest` is the full agent.yaml text. Include `managed: ui` in it: the
+     * server deliberately does not inject the key, because injecting it would make
+     * the returned diff describe something the caller never sent.
+     *
+     * Raises `agent_exists` (409) if the folder is already there, `invalid_manifest`
+     * (400) if the YAML does not compile — validated in a temp overlay, so a
+     * rejected write leaves the project byte-identical.
+     */
+    create: (body: AgentCreateRequest, opts: RequestOptions = {}): Promise<AgentWriteResult> =>
+      this.request<AgentWriteResult>("POST", "/api/agents", body, opts),
+
+    /**
+     * `PUT /api/agents/{name}` — replaces an existing agent's agent.yaml.
+     *
+     * A byte-identical manifest answers 200 with `unchanged: true`; that is a
+     * no-op, not a failure. Raises `agent_code_managed` (409) for a folder the
+     * repository owns — check `AgentSummary.editable` before offering the control,
+     * rather than discovering it here.
+     */
+    update: (name: string, body: AgentUpdateRequest, opts: RequestOptions = {}): Promise<AgentWriteResult> =>
+      this.request<AgentWriteResult>("PUT", `/api/agents/${encodeURIComponent(name)}`, body, opts),
   };
 
   // ---- runs ----
@@ -341,6 +374,37 @@ export class NexusClient {
       this.request<FleetNode>("GET", `/fleet/nodes/${encodeURIComponent(name)}`, undefined, opts),
   };
 
+  // ---- cost ledger ----
+
+  readonly cost = {
+    /**
+     * `GET /api/cost` — the totals for a filtered slice AND the rows beneath them.
+     *
+     * `total` always covers the whole slice, even when `limit` truncates
+     * `entries`, so an aggregate reconciles with its rows. Every read is
+     * tenant-scoped by the server; asking for another tenant's slice is a 404.
+     */
+    list: (filter: CostFilter = {}, opts: RequestOptions = {}): Promise<CostResponse> =>
+      this.request<CostResponse>("GET", "/api/cost", undefined, {
+        ...opts,
+        query: { ...costQuery(filter), ...(opts.query ?? {}) },
+      }),
+
+    /**
+     * `GET /api/cost/by/{dimension}` — the slice grouped by one dimension,
+     * biggest spend first. The dimension set is closed; anything else is a 400.
+     */
+    by: (dimension: CostDimension, filter: CostFilter = {}, opts: RequestOptions = {}): Promise<CostByResponse> =>
+      this.request<CostByResponse>("GET", `/api/cost/by/${encodeURIComponent(dimension)}`, undefined, {
+        ...opts,
+        query: { ...costQuery(filter), ...(opts.query ?? {}) },
+      }),
+
+    /** `GET /api/cost/budgets` — the gateway budget counters, with burn. */
+    budgets: async (opts: RequestOptions = {}): Promise<BudgetsResponse["budgets"]> =>
+      (await this.request<BudgetsResponse>("GET", "/api/cost/budgets", undefined, opts)).budgets ?? [],
+  };
+
   // ---- metrics ----
 
   readonly metrics = {
@@ -402,6 +466,21 @@ export class NexusClient {
     });
     return { ...result, runId };
   }
+}
+
+/** costQuery maps the filter onto the query parameters both cost routes accept. */
+function costQuery(f: CostFilter): Record<string, string | number | undefined> {
+  return {
+    agent: f.agent,
+    model: f.model,
+    token: f.token,
+    node: f.node,
+    tenant: f.tenant,
+    run: f.run,
+    since: f.since,
+    until: f.until,
+    limit: f.limit,
+  };
 }
 
 function stripTrailingSlash(s: string): string {

@@ -43,6 +43,17 @@ export const NexusReason = {
   UnknownAgent: "unknown_agent",
   NotFound: "not_found",
   RunNotSuspended: "run_not_suspended",
+  /** The run is suspended, but not on the event the caller tried to deliver. */
+  WrongResumeEvent: "wrong_resume_event",
+  /**
+   * The agent folder declares `managed: code`: the repository owns it and it is
+   * read-only over the API. NOT a permission problem — no token can edit it.
+   */
+  AgentCodeManaged: "agent_code_managed",
+  /** A create would overwrite an existing agent; edit it instead. */
+  AgentExists: "agent_exists",
+  /** The submitted manifest does not parse or compile. */
+  InvalidManifest: "invalid_manifest",
   NoLiveStream: "no_live_stream",
   NotConfigured: "not_configured",
   RateLimited: "rate_limited",
@@ -70,6 +81,10 @@ const TERMINAL: ReadonlySet<string> = new Set([
   NexusReason.UnknownAgent,
   NexusReason.NotFound,
   NexusReason.RunNotSuspended,
+  NexusReason.WrongResumeEvent,
+  NexusReason.AgentCodeManaged,
+  NexusReason.AgentExists,
+  NexusReason.InvalidManifest,
   NexusReason.BodyTooLarge,
   NexusReason.BadLastEventId,
   NexusReason.WebhookRejected,
@@ -125,6 +140,16 @@ export class NexusError extends Error {
   get overBudget(): boolean {
     return this.reason === NexusReason.BudgetExceeded;
   }
+
+  /**
+   * True when the target agent folder is repository-owned (`managed: code`).
+   *
+   * Distinct from `denied` on purpose: a scope failure is fixable with a better
+   * token, and this is not fixable with any token — it is fixed in git.
+   */
+  get codeManaged(): boolean {
+    return this.reason === NexusReason.AgentCodeManaged;
+  }
 }
 
 /** Thrown when a stream or request is aborted by the caller's AbortSignal. */
@@ -166,6 +191,13 @@ export function reasonFromText(status: number, text: string, path = ""): NexusRe
     return NexusReason.NotFound;
   }
   if (status === 409) {
+    // Both agent-write refusals are 409, because both are conflicts with the
+    // resource's state rather than with the caller's permissions. They are told
+    // apart by the message, which is the only signal the route gives — and they
+    // need telling apart, because one says "edit the existing one" and the other
+    // says "no token can ever edit this".
+    if (t.includes("managed: code")) return NexusReason.AgentCodeManaged;
+    if (t.includes("already exists")) return NexusReason.AgentExists;
     if (t.includes("not suspended")) return NexusReason.RunNotSuspended;
     return NexusReason.BadRequest;
   }
@@ -174,6 +206,13 @@ export function reasonFromText(status: number, text: string, path = ""): NexusRe
   if (status === 503) return NexusReason.NotConfigured;
   if (status === 400) {
     if (t.includes("last-event-id")) return NexusReason.BadLastEventId;
+    // A resume naming an event the run is not waiting on. The platform used to
+    // accept this with a 202 and silently do nothing; it now refuses and names
+    // both the awaited event and the one that was sent.
+    if (t.includes("waiting for event") || t.includes("is waiting")) return NexusReason.WrongResumeEvent;
+    if (path.includes("/api/agents") && (t.includes("manifest") || t.includes("agent.yaml") || t.includes("managed"))) {
+      return NexusReason.InvalidManifest;
+    }
     return NexusReason.BadRequest;
   }
   if (status >= 500) return NexusReason.ServerError;

@@ -10,6 +10,9 @@
 
 // ---- agents ----
 
+/** The `managed:` ownership label a folder may declare (manifest.Managed). */
+export type Managed = "ui" | "code" | (string & {});
+
 /** `GET /api/agents` element — internal/server.agentSummary. */
 export interface AgentSummary {
   name: string;
@@ -18,6 +21,16 @@ export interface AgentSummary {
   provider?: string;
   /** Which grounding sources the folder declares: "docs" and/or "code". */
   grounding?: string[];
+  /** The folder's ownership label; omitted when `managed:` is not declared. */
+  managed?: Managed;
+  /**
+   * ALWAYS present. Whether the folder may be rewritten through the API.
+   *
+   * Gate edit controls on THIS, never on your own reading of `managed` — an
+   * absent key is editable today, and a client that re-derives that rule is a
+   * client that will disagree with the server the day the default changes.
+   */
+  editable: boolean;
 }
 
 export interface AgentListResponse {
@@ -79,10 +92,17 @@ export interface RunListResponse {
   runs: Run[];
 }
 
-/** `GET /api/runs/{id}` — store.Run plus its score rows. */
+/** `GET /api/runs/{id}` — the run, its score rows, and its persisted evidence. */
 export interface RunDetail {
   run: Run;
   scores: Score[];
+  /** The passages the verdict was measured against. Always an array. */
+  sources: Passage[];
+  /**
+   * How many passages the per-run cap (64) omitted. Non-zero means the evidence
+   * shown is INCOMPLETE, which a UI has to say out loud.
+   */
+  sources_dropped: number;
 }
 
 /** store.Score. The deterministic gate writes scorer `grounded-gate`. */
@@ -101,10 +121,17 @@ export interface Score {
   created_at: string;
 }
 
-/** One retrieved passage (grounding.Passage). */
+/**
+ * One retrieved evidence passage (store.RunSource / grounding.Passage).
+ *
+ * `truncated` means the stored text was CLIPPED to the 8 KiB per-passage cap. It
+ * matters: a clipped passage shown as complete makes a verdict misleading, because
+ * the missing tail may be exactly the sentence that supported a claim.
+ */
 export interface Passage {
   source: string;
   text: string;
+  truncated?: boolean;
 }
 
 /** executor.RunOutcome — the payload of a run stream's terminal `done` event. */
@@ -230,8 +257,15 @@ export interface WorkflowRunDetail {
   steps: WorkflowStep[];
   /** Present and true only while the run is suspended. */
   suspended?: boolean;
-  /** The event name a suspended run is waiting for. */
+  /** The STEP id the run is parked on (= run.waiting_step). */
   waiting_for?: string;
+  /**
+   * The EVENT name that step waits for — what `resume` matches on.
+   *
+   * These are two different strings: for `- id: human` / `wait: approval` they are
+   * "human" and "approval". Resume with `waiting_event`, not `waiting_for`.
+   */
+  waiting_event?: string;
 }
 
 export interface WorkflowRunFilter {
@@ -326,6 +360,10 @@ export interface CapabilityFeatures {
   metrics?: boolean;
   passthrough?: boolean;
   custom_routes?: boolean;
+  /** The cost-ledger read API (/api/cost, /by/{dim}, /budgets). */
+  cost?: boolean;
+  /** The agent-folder write API (POST /api/agents, PUT /api/agents/{name}). */
+  agent_write?: boolean;
   dashboard?: boolean;
   /** False when the server is serving the committed placeholder, not a real build. */
   dashboard_bundle?: boolean;
@@ -358,14 +396,9 @@ export interface Capabilities {
   [k: string]: unknown;
 }
 
-// ---- cost ledger (see docs: NOT exposed by any HTTP route yet) ----
+// ---- cost ledger ----
 
-/**
- * store.CostEntry. Present in the SDK types because the ops view is specified
- * against it, but NO HTTP route returns it today — see `ops` notes in the
- * dashboard and the API-gap list. The client deliberately exposes no method
- * for it rather than inventing an endpoint.
- */
+/** store.CostEntry — one metered LLM call. A denial or cache hit is still a row. */
 export interface CostEntry {
   id: number;
   entry_id?: string;
@@ -381,11 +414,17 @@ export interface CostEntry {
   prompt_tokens: number;
   completion_tokens: number;
   total_tokens: number;
+  /**
+   * Cost in USD. **Zero is a real answer**, not a missing one: an unpriced model
+   * yields a zero-cost row and the row is still reported. Never substitute an
+   * estimate — the ledger is the authority on what was spent.
+   */
   cost_usd: number;
   cache_hit?: boolean;
   at: string;
 }
 
+/** A summed slice of the ledger (store.CostTotal). */
 export interface CostTotal {
   calls: number;
   prompt_tokens: number;
@@ -394,8 +433,143 @@ export interface CostTotal {
   cost_usd: number;
 }
 
+/** One aggregate row: a dimension value and its totals (store.CostGroup). */
 export interface CostGroup extends CostTotal {
   key: string;
+}
+
+/**
+ * The grouping dimensions `/api/cost/by/{dimension}` accepts. `token` is the
+ * friendly spelling of the ledger's `token_id` column; the response echoes the
+ * canonical name. Anything outside this set is a 400 at the HTTP edge.
+ */
+export type CostDimension = "tenant" | "token" | "token_id" | "agent" | "model" | "node";
+
+/** The filter the server echoes back, including the tenant it imposed. */
+export interface CostFilterEcho {
+  tenant?: string;
+  token_id?: string;
+  agent?: string;
+  model?: string;
+  node?: string;
+  run_id?: string;
+  since?: string;
+  until?: string;
+  limit: number;
+}
+
+/** Query parameters for both cost routes. */
+export interface CostFilter {
+  agent?: string;
+  model?: string;
+  /** A token IDENTIFIER, never a token value. */
+  token?: string;
+  node?: string;
+  tenant?: string;
+  run?: string;
+  /** RFC3339, inclusive. */
+  since?: string;
+  /** RFC3339, inclusive. */
+  until?: string;
+  /** Rows to return (default 100, max 1000). Does NOT limit `total`. */
+  limit?: number;
+}
+
+/**
+ * `GET /api/cost`.
+ *
+ * `total` covers the WHOLE filtered slice even when `limit` truncates `entries`,
+ * which is what makes an aggregate reconcile with the rows beneath it.
+ */
+export interface CostResponse {
+  total: CostTotal;
+  entries: CostEntry[];
+  filter: CostFilterEcho;
+}
+
+/** `GET /api/cost/by/{dimension}`. */
+export interface CostByResponse {
+  /** The CANONICAL dimension name (so `token` comes back as `token_id`). */
+  dimension: string;
+  groups: CostGroup[];
+  total: CostTotal;
+  filter: CostFilterEcho;
+}
+
+/** One gateway budget counter with the two numbers an ops view renders. */
+export interface Budget {
+  scope: string;
+  subject: string;
+  tenant?: string;
+  limit_usd: number;
+  /** Nanoseconds (Go duration). Use `window_seconds` instead. */
+  window: number;
+  window_start: string;
+  spent_usd: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  calls: number;
+  updated_at: string;
+  /** Whether this counter is at or over its limit. */
+  exceeded: boolean;
+  /** spent/limit, 0 for an unlimited counter (never +Inf). */
+  burn: number;
+  window_seconds: number;
+}
+
+/** `GET /api/cost/budgets`. */
+export interface BudgetsResponse {
+  budgets: Budget[];
+}
+
+// ---- agent folder writes ----
+
+/** Body of `POST /api/agents`. */
+export interface AgentCreateRequest {
+  name: string;
+  /**
+   * The FULL agent.yaml text. A partial patch is deliberately unsupported: the
+   * file is the source of truth, so a write states it completely and the returned
+   * diff shows exactly what changed.
+   *
+   * Include `managed: ui` when writing from a UI. The server does NOT inject it —
+   * injecting it would make the returned diff describe something the caller did
+   * not send.
+   */
+  manifest: string;
+}
+
+/** Body of `PUT /api/agents/{name}`. */
+export interface AgentUpdateRequest {
+  manifest: string;
+}
+
+/**
+ * The result of an agent-folder write.
+ *
+ * `unchanged: true` is a SUCCESS (HTTP 200): the submitted manifest was
+ * byte-identical to what is on disk. It is a no-op the caller can see, not a
+ * failure to report as one.
+ */
+export interface AgentWriteResult {
+  name: string;
+  /** Absolute path written. Absent on an unchanged write. */
+  path?: string;
+  /** Unified diff of what changed ("" when nothing did). */
+  diff: string;
+  /** The git commit the write landed in, when the tree is a repo. */
+  commit?: string;
+  /**
+   * Set when the file was written but the git commit failed. The mutation is
+   * REAL — treat this as a warning about history, not as a failed write.
+   */
+  commit_error?: string;
+  applied_at?: string;
+  /** Whether a rescan picked the folder up, so the platform now serves it. */
+  discovered: boolean;
+  /** The summary the registry now holds for the agent. */
+  agent?: AgentSummary;
+  unchanged?: boolean;
 }
 
 // ---- metrics ----
