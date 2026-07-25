@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -324,5 +325,82 @@ tokens:
 	}
 	if !strings.Contains(errBuf.String(), "models:") {
 		t.Fatalf("stderr should name the missing config: %q", errBuf.String())
+	}
+}
+
+// TestNotificationsReachTheHubOnAFailedRun is task 5.3 end to end: a run fails
+// inside the server and a human hears about it, through config alone.
+func TestNotificationsReachTheHubOnAFailedRun(t *testing.T) {
+	// The provider is broken, so the run fails for a real reason.
+	broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "upstream down", http.StatusInternalServerError)
+	}))
+	t.Cleanup(broken.Close)
+
+	type delivery struct {
+		Channel string `json:"channel"`
+		Text    string `json:"text"`
+	}
+	got := make(chan delivery, 4)
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var d delivery
+		_ = json.NewDecoder(r.Body).Decode(&d)
+		got <- d
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	t.Cleanup(hub.Close)
+
+	a, _, errBuf := newApp(t)
+	scaffold(t, a, broken.URL)
+	t.Setenv("NEXUS_TOKEN_TEST", "tok-notify")
+	appendConfig(t, a.Dir, `
+notify:
+  messenger:
+    base_url: `+hub.URL+`
+    channel: ops
+  subscriptions:
+    - adapter: messenger
+      kinds: [run_failed]
+tokens:
+  - env: NEXUS_TOKEN_TEST
+    tenant: acme
+    scopes: [read, run]
+    agents: ["*"]
+`)
+	addr, stop := startServer(t, a, "serve", "--port", "0")
+	defer stop()
+
+	req, _ := http.NewRequest("POST", "http://"+addr+"/api/agents/example/runs",
+		strings.NewReader(`{"prompt":"hi"}`))
+	req.Header.Set("Authorization", "Bearer tok-notify")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+
+	select {
+	case d := <-got:
+		if d.Channel != "ops" || !strings.Contains(strings.ToLower(d.Text), "fail") {
+			t.Fatalf("delivery = %+v", d)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatalf("no notification delivered (stderr %s)", errBuf.String())
+	}
+}
+
+func TestNotificationsOffByDefault(t *testing.T) {
+	// Nothing configured ⇒ nothing sent, and the server still starts.
+	llm := fakeLLMServer(t, "hi")
+	a, out, _ := newApp(t)
+	scaffold(t, a, llm)
+	addr, stop := startServer(t, a, "dev", "--port", "0")
+	defer stop()
+	if code, _ := get(t, "http://"+addr+"/healthz", ""); code != http.StatusOK {
+		t.Fatalf("server unhealthy without notifications: %d", code)
+	}
+	if strings.Contains(out.String(), "notifications:") {
+		t.Fatalf("nothing should be announced when nothing is configured: %q", out.String())
 	}
 }

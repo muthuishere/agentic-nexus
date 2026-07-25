@@ -50,8 +50,8 @@ type Grounding struct {
 
 // ScheduleEntry is one manifest cron job.
 type ScheduleEntry struct {
-	Cron   string `yaml:"cron"`
-	Prompt string `yaml:"prompt"`
+	Cron   string `yaml:"cron" json:"cron"`
+	Prompt string `yaml:"prompt" json:"prompt"`
 }
 
 // Tools toggles platform-provided tools.

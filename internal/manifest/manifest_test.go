@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -266,5 +267,23 @@ func TestHashChangesWithContent(t *testing.T) {
 	}
 	if m1.Hash == "" || m1.Hash == m2.Hash {
 		t.Fatalf("hashes: %q vs %q", m1.Hash, m2.Hash)
+	}
+}
+
+// TestPublicAPITypesHaveJSONTags: manifest types cross the HTTP API (the agent
+// detail route returns the schedule), so their JSON shape is a public contract.
+// Without json tags Go marshals Go field names — the API returned {"Cron":…},
+// which an SDK would then have to encode as a permanent wart.
+func TestPublicAPITypesHaveJSONTags(t *testing.T) {
+	raw, err := json.Marshal(ScheduleEntry{Cron: "*/5 * * * *", Prompt: "tick"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(raw)
+	if !strings.Contains(got, `"cron"`) || !strings.Contains(got, `"prompt"`) {
+		t.Fatalf("schedule entry must marshal with lower-case keys, got %s", got)
+	}
+	if strings.Contains(got, `"Cron"`) {
+		t.Fatalf("Go field names leaked into the API shape: %s", got)
 	}
 }

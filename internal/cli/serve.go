@@ -11,6 +11,7 @@ import (
 	"github.com/muthuishere/agentic-nexus/internal/authz"
 	"github.com/muthuishere/agentic-nexus/internal/gateway"
 	"github.com/muthuishere/agentic-nexus/internal/hub"
+	"github.com/muthuishere/agentic-nexus/internal/notify"
 	"github.com/muthuishere/agentic-nexus/internal/obs"
 	"github.com/muthuishere/agentic-nexus/internal/steps"
 	"github.com/muthuishere/agentic-nexus/internal/storebind"
@@ -73,6 +74,20 @@ func (a *App) serve(ctx context.Context, args []string, dev bool) error {
 		}
 	}
 
+	// Notifications. A nil dispatcher is the "nothing configured" state and has
+	// no-op methods, so nothing downstream needs a nil check.
+	dispatcher, err := notify.New(cfg.Notify, a.logf)
+	if err != nil {
+		return fmt.Errorf("notifications: %w", err)
+	}
+	defer dispatcher.Close()
+	if dispatcher != nil {
+		a.logf("notifications: %d subscription(s) over %v", len(dispatcher.Subscriptions()), dispatcher.Adapters())
+	}
+	// Dispatch is nil-safe, so these are assigned unconditionally rather than
+	// guarded — one fewer branch that could drift.
+	p.executor.Notify = dispatcher.Dispatch
+
 	// Workflows: one durable engine over the real store, shared by the API and
 	// the CLI (task 7.1 needs all three of these or the routes answer 503).
 	wfReg, err := workflow.LoadDir(cfg.WorkflowsRoot())
@@ -87,6 +102,7 @@ func (a *App) serve(ctx context.Context, args []string, dev bool) error {
 	}
 	engine := workflow.NewEngine(&storebind.WorkflowStore{Store: p.store}, runner.Invoke)
 	runner.Engine = engine
+	engine.Notify = dispatcher.Dispatch
 
 	// Telemetry. OTLP is off unless the environment configures it, and a disabled
 	// config never builds an exporter.
@@ -134,7 +150,7 @@ func (a *App) serve(ctx context.Context, args []string, dev bool) error {
 
 	// LLM gateway: provider keys stay server-side, budgets and audit apply.
 	if cfg.Gateway.Enabled {
-		g, err := a.buildGateway(cfg, tokens, p)
+		g, err := a.buildGateway(cfg, tokens, p, dispatcher)
 		if err != nil {
 			return err
 		}
@@ -220,7 +236,7 @@ func (a *App) buildHub(cfg Config, tokens *authz.Store, p *platform) (*hub.Hub, 
 }
 
 // buildGateway assembles the LLM gateway. Upstreams carry env var NAMES only.
-func (a *App) buildGateway(cfg Config, tokens *authz.Store, p *platform) (*gateway.Gateway, error) {
+func (a *App) buildGateway(cfg Config, tokens *authz.Store, p *platform, dispatcher *notify.Dispatcher) (*gateway.Gateway, error) {
 	upstreams := map[string]gateway.Upstream{
 		gateway.DialectOpenAI: {BaseURL: cfg.Provider.BaseURL, KeyEnv: cfg.Provider.APIKeyEnv},
 	}
@@ -260,6 +276,7 @@ func (a *App) buildGateway(cfg Config, tokens *authz.Store, p *platform) (*gatew
 		Ledger:    &storebind.GatewayLedger{Store: p.store},
 		Budgets:   &storebind.GatewayBudgets{Store: p.store},
 		Cache:     &storebind.GatewayCache{Store: p.store},
+		Notify:    dispatcher.Dispatch,
 		Logf:      a.logf,
 	})
 }

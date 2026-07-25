@@ -13,6 +13,7 @@ import (
 
 	"github.com/muthuishere/agentic-nexus/internal/authz"
 	"github.com/muthuishere/agentic-nexus/internal/gateway"
+	"github.com/muthuishere/agentic-nexus/internal/notify"
 	"github.com/muthuishere/agentic-nexus/internal/workflow"
 )
 
@@ -144,6 +145,10 @@ type Config struct {
 	EnrollSecrets []EnrollSecretConfig `yaml:"enroll_secrets"`
 	// Gateway configures the LLM gateway (hub mode's reason for existing).
 	Gateway GatewayConfig `yaml:"gateway"`
+	// Notify routes platform events (failed run, budget breach, workflow
+	// awaiting approval) to a human. Absent ⇒ nothing is sent and no run
+	// behaves differently.
+	Notify notify.Config `yaml:"notify"`
 
 	// Dir is the project directory the config was resolved against.
 	Dir string `yaml:"-"`
@@ -451,6 +456,11 @@ func mergeFile(dst *Config, file Config) {
 	}
 	if file.Gateway.Enabled {
 		dst.Gateway.Enabled = true
+	}
+	// A nested block merges wholesale: half a notification config is worse than
+	// none, because it would deliver some kinds and silently drop others.
+	if file.Notify.Messenger != nil || len(file.Notify.Subscriptions) > 0 {
+		dst.Notify = file.Notify
 	}
 	if file.Gateway.Anthropic != "" {
 		dst.Gateway.Anthropic = file.Gateway.Anthropic

@@ -55,7 +55,7 @@ working with no npm installed** — that is a test, not an aspiration.
       budget breached, workflow awaiting approval).
 - [x] 5.2 Messenger adapter (host-side hub) with timeouts; delivery failure never
       affects a run.
-- [ ] 5.3 Wiring in serve; dashboard subscription list.
+- [x] 5.3 Wiring in serve; dashboard subscription list.
 
 ## 6. Finish
 
