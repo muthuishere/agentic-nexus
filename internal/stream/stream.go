@@ -13,8 +13,11 @@ package stream
 import (
 	"fmt"
 	"io"
+	"net/http"
 	"strconv"
+	"strings"
 	"sync"
+	"time"
 )
 
 // EventType is the SSE `event:` field value.
@@ -171,7 +174,122 @@ func (g *Registry) Get(id string) (*Run, bool) {
 
 // WriteSSE frames one event onto an SSE response body.
 func WriteSSE(w io.Writer, ev Event) {
-	fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", ev.ID, ev.Type, ev.Data)
+	fmt.Fprintf(w, "id: %d\nevent: %s\n", ev.ID, ev.Type)
+	// One `data:` line PER LINE of payload, per the SSE spec: a raw newline
+	// inside a single data line would terminate the field, and a blank line
+	// would end the event early — so a multi-line payload (an error with a
+	// stack, a formatted answer) would corrupt the stream and every event after
+	// it. The client rejoins the lines with "\n".
+	for _, line := range strings.Split(ev.Data, "\n") {
+		fmt.Fprintf(w, "data: %s\n", line)
+	}
+	fmt.Fprint(w, "\n")
+}
+
+// WriteComment writes an SSE comment line. Comments are ignored by every
+// conformant client, which is exactly what makes them the standard keep-alive:
+// they keep the connection and any intermediary's idle timer alive without
+// appearing in the event stream.
+func WriteComment(w io.Writer, text string) {
+	fmt.Fprintf(w, ": %s\n\n", strings.ReplaceAll(text, "\n", " "))
+}
+
+// WriteRetry tells the client how long to wait before reconnecting. Paired with
+// Last-Event-ID replay, this is what makes a dropped connection self-healing.
+func WriteRetry(w io.Writer, d time.Duration) {
+	fmt.Fprintf(w, "retry: %d\n\n", d.Milliseconds())
+}
+
+// DefaultHeartbeat is how often an idle stream emits a keep-alive comment.
+// Reverse proxies commonly close an idle response after 30-60s (nginx
+// proxy_read_timeout defaults to 60s; several managed load balancers are
+// shorter), and a run can legitimately be idle far longer than that — a
+// workflow suspended on a human approval, or an agent thinking between chunks.
+// 15s stays comfortably inside the shortest timeouts in common use.
+const DefaultHeartbeat = 15 * time.Second
+
+// DefaultRetry is the reconnect hint sent to clients.
+const DefaultRetry = 2 * time.Second
+
+// ServeOptions tunes Serve.
+type ServeOptions struct {
+	// Heartbeat is the idle keep-alive interval (<=0 ⇒ DefaultHeartbeat).
+	// Explicitly set a negative value to disable heartbeats.
+	Heartbeat time.Duration
+	// Retry is the client reconnect hint (<=0 ⇒ DefaultRetry).
+	Retry time.Duration
+	// Ticks replaces the internal heartbeat ticker in tests, so heartbeat
+	// behaviour is asserted deterministically rather than by sleeping.
+	Ticks <-chan time.Time
+}
+
+// Serve streams a run as SSE: replay everything after the cursor, then tail it
+// live, emitting keep-alive comments while idle. It returns when the run
+// completes or the client disconnects.
+//
+// Every SSE response in the platform goes through here so the framing,
+// anti-buffering headers, heartbeats and reconnect hint are identical for agent
+// runs and workflow runs — one place to be correct.
+func Serve(w http.ResponseWriter, r *http.Request, run *Run, after uint64, opts ServeOptions) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", "text/event-stream")
+	h.Set("Cache-Control", "no-cache")
+	h.Set("Connection", "keep-alive")
+	// Tell nginx and friends not to buffer this response; without it a proxy can
+	// hold events until its buffer fills, which looks exactly like a hung agent.
+	h.Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+
+	retry := opts.Retry
+	if retry <= 0 {
+		retry = DefaultRetry
+	}
+	WriteRetry(w, retry)
+
+	replay, live, cancel := run.Subscribe(after)
+	defer cancel()
+	for _, ev := range replay {
+		WriteSSE(w, ev)
+	}
+	flusher.Flush()
+	if live == nil {
+		return
+	}
+
+	ticks := opts.Ticks
+	if ticks == nil && opts.Heartbeat >= 0 {
+		interval := opts.Heartbeat
+		if interval <= 0 {
+			interval = DefaultHeartbeat
+		}
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		ticks = t.C
+	}
+
+	ctx := r.Context()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case ev, ok := <-live:
+			if !ok {
+				return
+			}
+			WriteSSE(w, ev)
+			flusher.Flush()
+		case <-ticks:
+			// Idle: hold the connection open. A comment carries no event id, so
+			// it cannot disturb a client's Last-Event-ID cursor.
+			WriteComment(w, "heartbeat")
+			flusher.Flush()
+		}
+	}
 }
 
 // ParseLastEventID maps an absent header to cursor 0 (from the start).
