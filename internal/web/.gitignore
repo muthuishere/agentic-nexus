@@ -1,0 +1,10 @@
+# Built dashboard assets from `task web` (source: web/).
+#
+# `dist/index.html` is deliberately NOT ignored: it is the COMMITTED placeholder
+# shell that keeps `//go:embed all:dist` valid, and therefore keeps
+# `go build ./...` working on a machine with no npm installed. A release build
+# overwrites it and adds dist/assets/ — those generated files are what stays out
+# of git, because a bundle in history is a bundle that goes stale.
+dist/assets/
+dist/.vite/
+dist/*.map

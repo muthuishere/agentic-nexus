@@ -17,15 +17,15 @@ working with no npm installed** — that is a test, not an aspiration.
 
 ## 2. React app (web/)
 
-- [ ] 2.1 Vite + TS scaffold; `task web` builds into internal/web/dist; no CDN,
+- [x] 2.1 Vite + TS scaffold; `task web` builds into internal/web/dist; no CDN,
       no external fonts (CSP-safe, offline-capable).
-- [ ] 2.2 Agents: list, detail, chat panel over resumable SSE (reconnect with
+- [x] 2.2 Agents: list, detail, chat panel over resumable SSE (reconnect with
       Last-Event-ID).
 - [ ] 2.3 Runs: history with filters; detail showing verdict, flagged claims and
       retrieved passages.
-- [ ] 2.4 Workflows: definition list, run view with step graph + per-step verdict,
+- [x] 2.4 Workflows: definition list, run view with step graph + per-step verdict,
       suspended run shows waiting-for and offers resume.
-- [ ] 2.5 Schedules: list/create/delete.
+- [x] 2.5 Schedules: list/create/delete.
 - [ ] 2.6 Ops view: cost/tokens by agent/model/token/node, verdict trend, budget
       burn, latency — all from the cost ledger and runs API.
 - [ ] 2.7 Fleet view (hub mode only): nodes, liveness, per-node runs and spend.
@@ -33,12 +33,12 @@ working with no npm installed** — that is a test, not an aspiration.
 
 ## 3. TS client SDK (clients/typescript)
 
-- [ ] 3.1 Typed client: agents, runs, workflows, schedules, fleet, metrics.
-- [ ] 3.2 Streaming helper with Last-Event-ID resume + abort.
-- [ ] 3.3 Typed errors carrying the platform's machine-readable reasons.
-- [ ] 3.4 The dashboard consumes the SDK (no bespoke fetches) — enforced by a
+- [x] 3.1 Typed client: agents, runs, workflows, schedules, fleet, metrics.
+- [x] 3.2 Streaming helper with Last-Event-ID resume + abort.
+- [x] 3.3 Typed errors carrying the platform's machine-readable reasons.
+- [x] 3.4 The dashboard consumes the SDK (no bespoke fetches) — enforced by a
       lint/test, not by intent.
-- [ ] 3.5 Publish metadata (npm name, exports, types), version pinned to the
+- [x] 3.5 Publish metadata (npm name, exports, types), version pinned to the
       platform's.
 
 ## 4. CLI completion (internal/cli)

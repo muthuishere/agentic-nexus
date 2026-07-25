@@ -49,6 +49,16 @@ export interface StreamHandlers {
   onOpen?(info: { attempt: number; lastEventId: string }): void;
   /** Called before each reconnect, so a UI can say "reconnecting…" honestly. */
   onReconnect?(info: { attempt: number; lastEventId: string; delayMs: number; cause: NexusError }): void;
+  /**
+   * Called with the run id as soon as it is known — i.e. from the `X-Run-ID`
+   * header of the POST that started the run, BEFORE the first event.
+   *
+   * Only `agents.run` / `workflows.run` fire it. It exists because a caller that
+   * wants to survive its own restart (a browser reload, a crashed worker) must
+   * record `{runId, lastEventId}` from the very first event, and waiting for the
+   * call to return means recording nothing until the run is already over.
+   */
+  onRunId?(runId: string): void;
 }
 
 export interface StreamOptions extends StreamHandlers {

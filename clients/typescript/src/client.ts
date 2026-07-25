@@ -36,7 +36,6 @@ import type {
   WorkflowRunDetail,
   WorkflowRunFilter,
   WorkflowRunListResponse,
-  WorkflowSummary,
   ResumeResponse,
 } from "./types.js";
 
@@ -388,6 +387,7 @@ export class NexusClient {
     if (!res.ok) throw errorFromResponse(res, await safeText(res), "POST", url);
 
     const runId = res.headers.get("X-Run-ID") ?? "";
+    if (runId !== "") opts.onRunId?.(runId);
     const isWorkflow = path.startsWith("/api/workflows/");
     const resumePath = isWorkflow
       ? `/api/workflow-runs/${encodeURIComponent(runId)}/stream`

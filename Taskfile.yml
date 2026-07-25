@@ -1,0 +1,121 @@
+version: "3"
+
+# Task targets for agentic-nexus.
+#
+# THE ONE RULE HERE: nothing in `build`, `test` or `vet` may require npm. The Go
+# side compiles from a committed placeholder in `internal/web/dist`, and `task web`
+# is the OPT-IN step that replaces it with the real dashboard bundle. A Go repo
+# that silently needs a JS toolchain to compile is a trap, so this file keeps the
+# two worlds separate on purpose.
+
+vars:
+  WEB_DIR: web
+  SDK_DIR: clients/typescript
+  DIST_DIR: internal/web/dist
+
+tasks:
+  default:
+    cmds:
+      - task: build
+
+  build:
+    desc: Build every Go package (no npm required).
+    cmds:
+      - go build ./...
+
+  vet:
+    desc: go vet.
+    cmds:
+      - go vet ./...
+
+  test:
+    desc: Go tests.
+    cmds:
+      - go test ./...
+
+  fmt:
+    desc: gofmt the tree.
+    cmds:
+      - gofmt -l -w .
+
+  check:
+    desc: Build, vet and test the Go side.
+    cmds:
+      - task: build
+      - task: vet
+      - task: test
+
+  # ---- dashboard ----
+
+  web:install:
+    desc: Install the dashboard's npm dependencies.
+    dir: "{{.WEB_DIR}}"
+    cmds:
+      - npm install
+    status:
+      - test -d node_modules
+
+  web:
+    desc: Build the React dashboard into internal/web/dist (embedded by the binary).
+    deps: [web:install]
+    dir: "{{.WEB_DIR}}"
+    cmds:
+      # `npm run build` runs the SDK-only guard first, then tsc, then vite. The
+      # guard fails the build if any dashboard source reaches the platform without
+      # going through @agentic-nexus/client.
+      - npm run build
+      - cmd: echo "built into {{.DIST_DIR}} — rebuild the binary to embed it (go build ./...)"
+        silent: true
+
+  web:dev:
+    desc: Run the dashboard dev server (proxies the API to 127.0.0.1:8080).
+    deps: [web:install]
+    dir: "{{.WEB_DIR}}"
+    cmds:
+      - npm run dev
+
+  web:lint:
+    desc: Lint the dashboard (includes the no-bespoke-fetch rule).
+    deps: [web:install]
+    dir: "{{.WEB_DIR}}"
+    cmds:
+      - npm run lint
+
+  web:clean:
+    desc: Remove the built bundle, restoring the committed placeholder shell.
+    cmds:
+      - rm -rf {{.DIST_DIR}}/assets {{.DIST_DIR}}/.vite
+      - git checkout -- {{.DIST_DIR}}/index.html
+
+  # ---- TypeScript SDK ----
+
+  sdk:install:
+    desc: Install the client SDK's dev dependencies.
+    dir: "{{.SDK_DIR}}"
+    cmds:
+      - npm install
+    status:
+      - test -d node_modules
+
+  sdk:test:
+    desc: Run the SDK test suite (vitest).
+    deps: [sdk:install]
+    dir: "{{.SDK_DIR}}"
+    cmds:
+      - npm test
+
+  sdk:build:
+    desc: Type-check and emit the SDK's dist/ (never publishes).
+    deps: [sdk:install]
+    dir: "{{.SDK_DIR}}"
+    cmds:
+      - npm run build
+
+  # ---- everything ----
+
+  all:
+    desc: Go checks plus the dashboard bundle and SDK tests.
+    cmds:
+      - task: check
+      - task: sdk:test
+      - task: web
