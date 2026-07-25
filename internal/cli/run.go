@@ -15,17 +15,17 @@ import (
 // (ADR 0001 decision 6: run-anywhere).
 func (a *App) runOnce(ctx context.Context, args []string) error {
 	var asJSON bool
-	fs, cfg, err := a.config("run", args, func(fs *flag.FlagSet) {
+	positional, cfg, err := a.config("run", args, func(fs *flag.FlagSet) {
 		fs.BoolVar(&asJSON, "json", false, "print the full run record as JSON")
 	})
 	if err != nil {
 		return err
 	}
-	if fs.NArg() < 2 {
+	if len(positional) < 2 {
 		return fmt.Errorf("usage: agentic-nexus run <agent> <prompt> [--json]")
 	}
-	agent := fs.Arg(0)
-	prompt := strings.Join(fs.Args()[1:], " ")
+	agent := positional[0]
+	prompt := strings.Join(positional[1:], " ")
 
 	p, err := a.open(ctx, cfg)
 	if err != nil {

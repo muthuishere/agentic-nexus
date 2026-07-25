@@ -32,6 +32,8 @@ const usage = `agentic-nexus — grounded agent platform
 Usage:
   agentic-nexus init [dir]              scaffold a project (nexus.yaml + example agent)
   agentic-nexus run <agent> <prompt>    execute one turn; --json for the full record
+  agentic-nexus workflow list           list the project's workflows
+  agentic-nexus workflow run <name>     run a workflow durably; --json, --resume, --input
   agentic-nexus dev                     serve with hot reload, auth optional on loopback
   agentic-nexus serve                   serve for real: reload off, token auth required
   agentic-nexus version
@@ -77,6 +79,8 @@ func (a *App) Main(ctx context.Context, args []string) int {
 		err = a.initProject(rest)
 	case "run":
 		err = a.runOnce(ctx, rest)
+	case "workflow", "wf":
+		err = a.workflowCmd(ctx, rest)
 	case "dev":
 		err = a.serve(ctx, rest, true)
 	case "serve":
@@ -118,9 +122,15 @@ func (a *App) flags(name string, args []string) (*flag.FlagSet, *Overrides, erro
 	return fs, ov, nil
 }
 
-// config resolves the effective config after parsing flags; it returns the
-// flag set so callers can read verb-specific flags and positional args.
-func (a *App) config(name string, args []string, extra func(*flag.FlagSet)) (*flag.FlagSet, Config, error) {
+// config resolves the effective config after parsing flags, and returns the
+// positional arguments.
+//
+// Flags may appear ANYWHERE, including after positional arguments: `workflow run
+// triage --json` has to mean what it obviously means. Go's flag package stops at
+// the first non-flag argument, so parsing is repeated over the remainder —
+// otherwise a trailing --json is silently ignored, which is exactly the kind of
+// quiet wrong behaviour that costs someone an afternoon.
+func (a *App) config(name string, args []string, extra func(*flag.FlagSet)) ([]string, Config, error) {
 	fs, ov, err := a.flags(name, args)
 	if err != nil {
 		return nil, Config{}, err
@@ -128,12 +138,32 @@ func (a *App) config(name string, args []string, extra func(*flag.FlagSet)) (*fl
 	if extra != nil {
 		extra(fs)
 	}
-	if err := fs.Parse(args); err != nil {
+	positional, err := parseInterspersed(fs, args)
+	if err != nil {
 		return nil, Config{}, err
 	}
 	cfg, err := Resolve(a.Dir, *ov)
 	if err != nil {
 		return nil, Config{}, err
 	}
-	return fs, cfg, nil
+	return positional, cfg, nil
+}
+
+// parseInterspersed parses flags that may be separated by positional arguments,
+// returning the positionals in order. A literal "--" ends flag parsing, so a
+// prompt that starts with a dash can still be passed.
+func parseInterspersed(fs *flag.FlagSet, args []string) ([]string, error) {
+	var positional []string
+	rest := args
+	for {
+		if err := fs.Parse(rest); err != nil {
+			return nil, err
+		}
+		remaining := fs.Args()
+		if len(remaining) == 0 {
+			return positional, nil
+		}
+		positional = append(positional, remaining[0])
+		rest = remaining[1:]
+	}
 }

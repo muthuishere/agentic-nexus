@@ -44,6 +44,7 @@ type Compiled struct {
 	SoulFiles []string
 
 	toolkit *tn.Toolkit // nil when the folder has no skills
+	tools   []tn.Tool   // the agent's full tool set, in Spec order
 }
 
 // Compile builds a toolnexus agent from a validated manifest. extraTools are
@@ -83,7 +84,15 @@ func Compile(ctx context.Context, m *manifest.Manifest, extraTools []Tool) (*Com
 		Manifest:  m,
 		SoulFiles: found,
 		toolkit:   tk,
+		tools:     tools,
 	}, nil
+}
+
+// Tools returns the agent's tool set. Workflow `tool:` steps address a tool
+// through the agent whose toolkit holds it, so the tool runs with that agent's
+// scoping (an agent's cron tools manage that agent's schedules, never another's).
+func (c *Compiled) Tools() []Tool {
+	return append([]Tool(nil), c.tools...)
 }
 
 // Close releases the compiled agent's toolkit resources (skill sources).

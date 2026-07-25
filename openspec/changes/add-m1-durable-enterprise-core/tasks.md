@@ -123,7 +123,7 @@ byte-parity runtime's SPEC, so it is the owner's call, not this milestone's.
 
 ## 8. CLI (internal/cli)
 
-- [ ] 8.1 `workflow` verbs: list, run <file> [--json] [--resume <run>] with
+- [x] 8.1 `workflow` verbs: list, run <file> [--json] [--resume <run>] with
       non-zero exit on failure (any CI is a runner).
 - [ ] 8.2 `join <hub>` verb: enroll, persist hub config + token, report status.
 - [ ] 8.3 `fleet` verb: fleet listing from a hub for terminal use.

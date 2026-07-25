@@ -10,6 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/muthuishere/agentic-nexus/internal/authz"
+	"github.com/muthuishere/agentic-nexus/internal/workflow"
 )
 
 // ConfigFileName is the project config, resolved relative to the project dir.
@@ -33,12 +34,13 @@ type Provider struct {
 
 // Config is the resolved platform configuration.
 type Config struct {
-	Agents   string        `yaml:"agents"`
-	DB       string        `yaml:"db"`
-	Host     string        `yaml:"host"`
-	Port     int           `yaml:"port"`
-	Provider Provider      `yaml:"provider"`
-	Tokens   []TokenConfig `yaml:"tokens"`
+	Agents    string        `yaml:"agents"`
+	Workflows string        `yaml:"workflows"`
+	DB        string        `yaml:"db"`
+	Host      string        `yaml:"host"`
+	Port      int           `yaml:"port"`
+	Provider  Provider      `yaml:"provider"`
+	Tokens    []TokenConfig `yaml:"tokens"`
 
 	// Dir is the project directory the config was resolved against.
 	Dir string `yaml:"-"`
@@ -48,10 +50,11 @@ type Config struct {
 // and the whole point of zero-config (ADR 0001 decision 5).
 func Defaults() Config {
 	return Config{
-		Agents: "agents",
-		DB:     filepath.Join(".nexus", "nexus.db"),
-		Host:   "127.0.0.1",
-		Port:   4321,
+		Agents:    "agents",
+		Workflows: workflow.DefaultDir,
+		DB:        filepath.Join(".nexus", "nexus.db"),
+		Host:      "127.0.0.1",
+		Port:      4321,
 		Provider: Provider{
 			BaseURL:   "https://api.openai.com/v1",
 			APIKeyEnv: "OPENAI_API_KEY",
@@ -73,6 +76,9 @@ func (c Config) Addr() string { return fmt.Sprintf("%s:%d", c.Host, c.Port) }
 
 // AgentsRoot is the absolute agents directory.
 func (c Config) AgentsRoot() string { return c.abs(c.Agents) }
+
+// WorkflowsRoot is the absolute workflows directory.
+func (c Config) WorkflowsRoot() string { return c.abs(c.Workflows) }
 
 // DBPath is the absolute database path.
 func (c Config) DBPath() string { return c.abs(c.DB) }
@@ -133,6 +139,9 @@ func Resolve(dir string, ov Overrides) (Config, error) {
 	if v := os.Getenv("NEXUS_AGENTS"); v != "" {
 		cfg.Agents = v
 	}
+	if v := os.Getenv("NEXUS_WORKFLOWS"); v != "" {
+		cfg.Workflows = v
+	}
 	if v := os.Getenv("NEXUS_DB"); v != "" {
 		cfg.DB = v
 	}
@@ -175,6 +184,9 @@ func Resolve(dir string, ov Overrides) (Config, error) {
 func mergeFile(dst *Config, file Config) {
 	if file.Agents != "" {
 		dst.Agents = file.Agents
+	}
+	if file.Workflows != "" {
+		dst.Workflows = file.Workflows
 	}
 	if file.DB != "" {
 		dst.DB = file.DB
