@@ -45,6 +45,22 @@ func (v Verdict) Unsupported() []string {
 // why annotate, not refuse, is the default).
 var sentenceRE = regexp.MustCompile(`[^.!?]+[.!?]*`)
 
+// citationRE matches the annotations a well-behaved grounded agent adds to its
+// own sentences: "[source: faq.md]", "[faq.md]", "(see the FAQ)". They are
+// metadata ABOUT a claim, never part of it, and they can never appear in the
+// evidence — so leaving them in the text handed to the gate makes an agent that
+// cites its source fail verification for citing its source. Found by a real
+// provider run: a verbatim answer plus "[source: faq.md]" came back unsupported.
+var citationRE = regexp.MustCompile(`\[[^\]\n]*\]|\((?i:source|see)[^)\n]*\)`)
+
+// stripCitations removes citation annotations from an answer BEFORE it is split
+// into claims. Order matters: the sentence splitter breaks on ".", so
+// "[source: faq.md]" would otherwise be torn into "[source: faq." and "md]" —
+// two fragments that no longer look like a citation and are checked as claims.
+func stripCitations(s string) string {
+	return strings.TrimSpace(citationRE.ReplaceAllString(s, " "))
+}
+
 // hasContent reports whether s carries at least one letter or digit. A model
 // closing a quote after the period ("… Reset Password.\"") leaves a fragment of
 // pure punctuation, which is not a claim and must never be reported as one.
@@ -71,7 +87,7 @@ func splitClaims(answer string) []string {
 // deterministic citenexus gate against every evidence passage; a claim passes
 // when any single passage supports it. Zero LLM calls.
 func Verify(answer string, evidence []string) Verdict {
-	claims := splitClaims(answer)
+	claims := splitClaims(stripCitations(answer))
 	v := Verdict{Supported: true, Claims: make([]ClaimVerdict, 0, len(claims))}
 	for _, c := range claims {
 		cv := ClaimVerdict{Text: c, Supported: false, SourceIdx: -1}
@@ -126,7 +142,7 @@ func Gate(mode manifest.VerifyMode, answer string, evidence []string) GateOutcom
 	if mode == manifest.VerifyOff || strings.TrimSpace(answer) == "" {
 		return GateOutcome{Answer: answer, Verdict: "off", Reason: "verifier off", Value: 1}
 	}
-	if len(evidence) == 0 || !hasRelevantEvidence(answer, evidence) {
+	if len(evidence) == 0 || !hasRelevantEvidence(stripCitations(answer), evidence) {
 		verdict := "no-evidence"
 		reason := "no relevant evidence captured during the run"
 		if mode == manifest.VerifyRefuse {

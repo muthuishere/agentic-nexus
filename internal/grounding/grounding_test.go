@@ -286,3 +286,62 @@ func TestGateNeverFlagsAnEmptyClaim(t *testing.T) {
 		t.Fatalf("punctuation-only claim leaked into the annotation: %q", out.Reason)
 	}
 }
+
+// TestCitedAnswersAreNotPunishedForCiting is a defect a real provider run found:
+// the agent answered verbatim from the doc AND cited it — "… click Reset
+// Password. [source: faq.md]" — and the gate flagged it unsupported, because the
+// citation's tokens are not in the evidence. An agent doing the right thing must
+// not fail verification for doing the right thing.
+func TestCitedAnswersAreNotPunishedForCiting(t *testing.T) {
+	const doc = "To reset your password, open Settings and click Reset Password."
+	tests := []struct {
+		name, answer string
+		want         string
+	}{
+		{
+			name:   "bracketed source citation",
+			answer: "To reset your password, open Settings and click Reset Password. [source: faq.md]",
+			want:   "supported",
+		},
+		{
+			name:   "bare bracketed filename",
+			answer: "To reset your password, open Settings and click Reset Password. [faq.md]",
+			want:   "supported",
+		},
+		{
+			name:   "parenthetical see-reference",
+			answer: "To reset your password, open Settings and click Reset Password. (see the FAQ)",
+			want:   "supported",
+		},
+		{
+			name:   "a citation does not launder an unsupported claim",
+			answer: "Refunds are approved automatically for everyone. [source: faq.md]",
+			want:   "no-evidence",
+		},
+		{
+			name:   "an unsupported sentence beside a cited one is still caught",
+			answer: "To reset your password, open Settings and click Reset Password. [source: faq.md] Unicorns also approve refunds.",
+			want:   "unsupported",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Gate(manifest.VerifyAnnotate, tc.answer, []string{doc})
+			if got.Verdict != tc.want {
+				t.Fatalf("verdict = %q, want %q (reason %q)", got.Verdict, tc.want, got.Reason)
+			}
+		})
+	}
+}
+
+func TestClaimForCheckKeepsTheReportedTextIntact(t *testing.T) {
+	const doc = "Open Settings to reset."
+	out := Gate(manifest.VerifyAnnotate, "Open Settings to reset. [source: faq.md] Unicorns approve refunds. [source: faq.md]", []string{doc})
+	// The flagged claim must read as the agent wrote it, citation included.
+	if !strings.Contains(out.Reason, "Unicorns approve refunds.") {
+		t.Fatalf("reason should quote the claim as written: %q", out.Reason)
+	}
+	if strings.Contains(out.Reason, "Open Settings to reset.") {
+		t.Fatalf("the supported claim must not be flagged: %q", out.Reason)
+	}
+}
