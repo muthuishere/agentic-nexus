@@ -13,6 +13,7 @@ import (
 	"github.com/muthuishere/agentic-nexus/internal/authz"
 	"github.com/muthuishere/agentic-nexus/internal/discovery"
 	"github.com/muthuishere/agentic-nexus/internal/executor"
+	"github.com/muthuishere/agentic-nexus/internal/hub"
 	"github.com/muthuishere/agentic-nexus/internal/runtime"
 	"github.com/muthuishere/agentic-nexus/internal/store"
 	"github.com/muthuishere/agentic-nexus/internal/stream"
@@ -427,5 +428,73 @@ func TestServeRefusesWithoutTokens(t *testing.T) {
 	s := &Server{Tokens: authz.NewStore(), Logf: func(string, ...any) {}}
 	if err := s.Serve(context.Background(), "127.0.0.1:0"); err == nil {
 		t.Fatal("Serve must refuse to start with no tokens")
+	}
+}
+
+// ---- 7.2 hub mode ----
+
+// TestHubModeMountsEnrollmentAndFleetRoutes proves the hub is a ROLE a node
+// takes on, not a second binary: the same server that serves agents also serves
+// the fleet when a *hub.Hub is wired in, and does not when it isn't.
+func TestHubModeMountsEnrollmentAndFleetRoutes(t *testing.T) {
+	s := newTestServer(t)
+
+	// Hub mode off: the routes do not exist, and the rest of the API is intact.
+	for _, path := range []string{"/enroll", "/heartbeat", "/runs"} {
+		if w := do(t, s, "POST", path, `{}`, "t-admin"); w.Code != http.StatusNotFound {
+			t.Fatalf("%s without hub mode: want 404, got %d", path, w.Code)
+		}
+	}
+	if w := do(t, s, "GET", "/fleet", "", "t-admin"); w.Code != http.StatusNotFound {
+		t.Fatalf("/fleet without hub mode: want 404, got %d", w.Code)
+	}
+	if w := do(t, s, "GET", "/api/agents", "", "t-admin"); w.Code != http.StatusOK {
+		t.Fatalf("agents API must be unaffected: %d", w.Code)
+	}
+
+	// Hub mode on.
+	secrets := hub.NewSecrets()
+	const enrollSecret = "YOUR_ENROLL_SECRET_HERE" // obvious fake, never a real credential
+	secrets.Add("acme", enrollSecret)
+	h, err := hub.New(hub.NewMemoryRegistry(), secrets, s.Tokens)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Hub = h
+
+	// Enrollment carries an enrollment secret, NOT a platform token — so it must
+	// not be wrapped in the platform auth middleware.
+	body := `{"node":"laptop-a","token":"` + enrollSecret + `","agents":[{"name":"helper","kind":"node"}]}`
+	w := do(t, s, "POST", "/enroll", body, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("enroll: %d %s", w.Code, w.Body.String())
+	}
+	enrolled := decode(t, w)
+	nodeToken, _ := enrolled["node_token"].(string)
+	if nodeToken == "" {
+		t.Fatalf("no per-node token minted: %v", enrolled)
+	}
+
+	// The fleet read is a platform-token read, and it sees the enrolled node.
+	w = do(t, s, "GET", "/fleet", "", "t-admin")
+	if w.Code != http.StatusOK {
+		t.Fatalf("fleet: %d %s", w.Code, w.Body.String())
+	}
+	nodes, _ := decode(t, w)["nodes"].([]any)
+	if len(nodes) != 1 {
+		t.Fatalf("want 1 node, got %v", nodes)
+	}
+	node := nodes[0].(map[string]any)
+	if node["name"] != "laptop-a" {
+		t.Fatalf("node = %v", node)
+	}
+	agents, _ := node["agents"].([]any)
+	if len(agents) != 1 {
+		t.Fatalf("roster not recorded: %v", node)
+	}
+
+	// A fleet read with no platform token is still refused.
+	if w := do(t, s, "GET", "/fleet", "", ""); w.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated fleet read: want 401, got %d", w.Code)
 	}
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/muthuishere/agentic-nexus/internal/authz"
 	"github.com/muthuishere/agentic-nexus/internal/discovery"
 	"github.com/muthuishere/agentic-nexus/internal/executor"
+	"github.com/muthuishere/agentic-nexus/internal/hub"
 	"github.com/muthuishere/agentic-nexus/internal/obs"
 	"github.com/muthuishere/agentic-nexus/internal/steps"
 	"github.com/muthuishere/agentic-nexus/internal/store"
@@ -53,6 +54,12 @@ type Server struct {
 	// Steps is the step invoker the engine runs on. The server does not call it
 	// directly; it is held here so one place owns the whole workflow wiring.
 	Steps *steps.Runner
+
+	// Hub, when non-nil, puts this server in HUB MODE: the enrollment, ingest
+	// and fleet routes are mounted. Nil ⇒ those routes do not exist at all and
+	// the rest of the API is untouched (ADR 0002 — the hub is a role a node
+	// takes on, not a separate binary).
+	Hub *hub.Hub
 
 	// Metrics serves the Prometheus page (nil ⇒ /metrics 503).
 	Metrics *obs.Metrics
@@ -201,6 +208,17 @@ func (s *Server) Handler() http.Handler {
 
 	// Folder-declared custom routes (task 7.5) under the reserved namespace.
 	s.mountCustomRoutes(mux)
+
+	// Hub mode (task 7.2). The hub owns its own auth: enrollment presents an
+	// enrollment secret or a per-node token, and fleet reads carry a platform
+	// token whose tenant scopes the response — so these handlers are mounted as
+	// they come, NOT wrapped in s.auth, which would demand a platform token for
+	// an enrollment call that by definition does not have one yet.
+	if s.Hub != nil {
+		for pattern, h := range s.Hub.Routes() {
+			mux.Handle(pattern, h)
+		}
+	}
 
 	// A2A/MCP passthrough (toolnexus Toolkit.Serve on loopback).
 	proxy := s.passthroughHandler()

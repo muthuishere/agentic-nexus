@@ -112,7 +112,7 @@ byte-parity runtime's SPEC, so it is the owner's call, not this milestone's.
 
 - [x] 7.1 Workflow API: list/get definitions, start run, get run, SSE stream,
       resume-with-event; reuses the M0 stream ring.
-- [ ] 7.2 Fleet + hub routes mounted when hub mode is enabled.
+- [x] 7.2 Fleet + hub routes mounted when hub mode is enabled.
 - [x] 7.3 `/metrics` route (read scope or explicitly public per config).
 - [x] 7.4 Request-context DI resolver: (identity, request) → effective
       model/tools/instructions with the specified precedence (table-driven).
