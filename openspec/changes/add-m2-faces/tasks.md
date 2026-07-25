@@ -59,7 +59,7 @@ working with no npm installed** — that is a test, not an aspiration.
 
 ## 6. Finish
 
-- [ ] 6.1 gofmt/build/vet/test green; -race on server + cli; no-npm build test.
-- [ ] 6.2 Smoke-test the built binary: dashboard loads, chat streams and resumes,
+- [x] 6.1 gofmt/build/vet/test green; -race on server + cli; no-npm build test.
+- [x] 6.2 Smoke-test the built binary: dashboard loads, chat streams and resumes,
       workflow resume from the UI, ops view numbers reconcile with the ledger.
 - [ ] 6.3 openspec validate clean; archive after owner verification.
