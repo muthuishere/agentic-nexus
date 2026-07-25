@@ -132,9 +132,9 @@ byte-parity runtime's SPEC, so it is the owner's call, not this milestone's.
 
 ## 9. Finish
 
-- [ ] 9.1 gofmt sweep; build + vet + test green; `-race` on server/workflow/
+- [x] 9.1 gofmt sweep; build + vet + test green; `-race` on server/workflow/
       gateway/hub.
-- [ ] 9.2 Smoke-test the built binary end-to-end against a REAL provider (the M0
+- [x] 9.2 Smoke-test the built binary end-to-end against a REAL provider (the M0
       lesson: fake upstreams missed two real defects) — workflow run, gateway
       call, enrollment.
 - [ ] 9.3 openspec validate clean; archive after owner verification.

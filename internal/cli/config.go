@@ -7,10 +7,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
 	"github.com/muthuishere/agentic-nexus/internal/authz"
+	"github.com/muthuishere/agentic-nexus/internal/gateway"
 	"github.com/muthuishere/agentic-nexus/internal/workflow"
 )
 
@@ -25,6 +27,56 @@ type TokenConfig struct {
 	Tenant string   `yaml:"tenant"`
 	Scopes []string `yaml:"scopes"`
 	Agents []string `yaml:"agents"`
+
+	// ---- LLM gateway policy for this token (hub mode) ----
+
+	// Models is the gateway model allowlist. `["*"]` allows any model. An empty
+	// allowlist FAILS CLOSED — a token with no models listed cannot call the
+	// gateway at all, which is why hub mode warns about it at startup rather
+	// than letting an operator discover it from a 403.
+	Models []string `yaml:"models"`
+	// CacheTTL opts this token into the gateway response cache ("5m", "1h").
+	CacheTTL string `yaml:"cache_ttl"`
+	// BudgetUSD / BudgetRequests / BudgetTokens cap spend over BudgetWindow
+	// (default 24h). Zero means that dimension is unlimited.
+	BudgetUSD      float64 `yaml:"budget_usd"`
+	BudgetRequests int     `yaml:"budget_requests"`
+	BudgetTokens   int     `yaml:"budget_tokens"`
+	BudgetWindow   string  `yaml:"budget_window"`
+}
+
+// GatewayPolicy renders this token's gateway policy. value is the resolved token
+// (never stored in config), and ok is false when the token grants no gateway
+// access at all.
+func (t TokenConfig) GatewayPolicy(value string) (gateway.Policy, bool, error) {
+	if len(t.Models) == 0 {
+		return gateway.Policy{}, false, nil
+	}
+	p := gateway.Policy{Token: value, Models: t.Models}
+	if t.CacheTTL != "" {
+		d, err := time.ParseDuration(t.CacheTTL)
+		if err != nil {
+			return gateway.Policy{}, false, fmt.Errorf("token %s: cache_ttl %q: %w", t.Env, t.CacheTTL, err)
+		}
+		p.CacheTTL = d
+	}
+	if t.BudgetUSD > 0 || t.BudgetRequests > 0 || t.BudgetTokens > 0 {
+		window := 24 * time.Hour
+		if t.BudgetWindow != "" {
+			d, err := time.ParseDuration(t.BudgetWindow)
+			if err != nil {
+				return gateway.Policy{}, false, fmt.Errorf("token %s: budget_window %q: %w", t.Env, t.BudgetWindow, err)
+			}
+			window = d
+		}
+		p.TokenBudget = &gateway.BudgetLimit{
+			MaxRequests: t.BudgetRequests,
+			MaxTokens:   t.BudgetTokens,
+			MaxCostUSD:  t.BudgetUSD,
+			Window:      window,
+		}
+	}
+	return p, true, nil
 }
 
 // Provider is the LLM endpoint wiring. APIKeyEnv is a variable NAME.
@@ -189,6 +241,28 @@ func (c Config) TokenStore() (st *authz.Store, skipped []string) {
 		st.Put(authz.Token{Token: value, Tenant: t.Tenant, Scopes: scopes, Agents: agents})
 	}
 	return st, skipped
+}
+
+// GatewayPolicies resolves the gateway policies declared alongside the tokens.
+// Tokens whose variable is unset are skipped (the same rule TokenStore uses);
+// tokens with no `models:` grant no gateway access and are reported.
+func (c Config) GatewayPolicies() (policies []gateway.Policy, noAccess []string, err error) {
+	for _, t := range c.Tokens {
+		value := os.Getenv(t.Env)
+		if t.Env == "" || value == "" {
+			continue
+		}
+		p, ok, err := t.GatewayPolicy(value)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !ok {
+			noAccess = append(noAccess, t.Env)
+			continue
+		}
+		policies = append(policies, p)
+	}
+	return policies, noAccess, nil
 }
 
 // Resolve builds the effective config for a project dir with the precedence

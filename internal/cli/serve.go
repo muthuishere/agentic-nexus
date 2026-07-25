@@ -233,9 +233,22 @@ func (a *App) buildGateway(cfg Config, tokens *authz.Store, p *platform) (*gatew
 			return nil, fmt.Errorf("gateway %s upstream: %s is not set in the environment", dialect, u.KeyEnv)
 		}
 	}
+	// An empty policy store fails closed, so a gateway with no policies is a wall
+	// that answers 403 to everyone. Say so at startup rather than let an operator
+	// debug it from the outside.
+	policies, noAccess, err := cfg.GatewayPolicies()
+	if err != nil {
+		return nil, err
+	}
+	for _, env := range noAccess {
+		a.logf("gateway: token %q has no models: listed, so it cannot call the gateway", env)
+	}
+	if len(policies) == 0 {
+		return nil, fmt.Errorf("gateway is enabled but no token declares a models: allowlist, so every call would be denied")
+	}
 	return gateway.New(gateway.Config{
 		Tokens:    tokens,
-		Policies:  gateway.NewMemoryPolicies(),
+		Policies:  gateway.NewMemoryPolicies(policies...),
 		Upstreams: upstreams,
 		Audit:     &storebind.GatewayAudit{Store: p.store},
 		Ledger:    &storebind.GatewayLedger{Store: p.store},

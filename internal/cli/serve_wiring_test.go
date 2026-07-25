@@ -210,6 +210,7 @@ tokens:
     tenant: acme
     scopes: [read, run]
     agents: ["*"]
+    models: ["*"]
 `)
 	addr, stop := startServer(t, a, "serve", "--port", "0")
 	defer stop()
@@ -249,5 +250,79 @@ func TestHubModeAndGatewayAreOffByDefault(t *testing.T) {
 	// And the project on disk is untouched by any of this.
 	if _, err := os.Stat(filepath.Join(a.Dir, ".nexus", "hub.json")); !os.IsNotExist(err) {
 		t.Fatal("dev must not create hub credentials")
+	}
+}
+
+// TestGatewayProxiesAnAllowlistedCall is the point of the gateway: a caller with
+// a platform token and no provider key of its own completes a call, because the
+// gateway injects the credential server-side.
+func TestGatewayProxiesAnAllowlistedCall(t *testing.T) {
+	upstream := fakeLLMServer(t, "from upstream")
+	a, _, errBuf := newApp(t)
+	scaffold(t, a, upstream)
+	t.Setenv("NEXUS_TOKEN_TEST", "tok-gw")
+	t.Setenv("OPENAI_API_KEY", "YOUR_KEY_HERE")
+	appendConfig(t, a.Dir, `
+gateway:
+  enabled: true
+tokens:
+  - env: NEXUS_TOKEN_TEST
+    tenant: acme
+    scopes: [read, run]
+    agents: ["*"]
+    models: ["gpt-4o-mini"]
+`)
+	addr, stop := startServer(t, a, "serve", "--port", "0")
+	defer stop()
+
+	call := func(model string) int {
+		req, _ := http.NewRequest("POST", "http://"+addr+"/llm/openai/v1/chat/completions",
+			strings.NewReader(`{"model":"`+model+`","messages":[{"role":"user","content":"hi"}]}`))
+		req.Header.Set("Authorization", "Bearer tok-gw")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	if code := call("gpt-4o-mini"); code != http.StatusOK {
+		t.Fatalf("allowlisted model: want 200, got %d (stderr %s)", code, errBuf.String())
+	}
+	// A model outside the allowlist is denied — and NOT with a 429, which the
+	// runtime would retry and re-charge the meter for.
+	code := call("gpt-4-turbo")
+	if code == http.StatusOK {
+		t.Fatal("a model outside the allowlist must be denied")
+	}
+	if code == http.StatusTooManyRequests {
+		t.Fatalf("a denial must be terminal, not a retryable 429 (got %d)", code)
+	}
+}
+
+func TestGatewayRefusesWhenNoTokenGrantsAccess(t *testing.T) {
+	// models: absent ⇒ fails closed ⇒ the gateway would answer 403 to everyone.
+	// Better to refuse at startup than to serve a wall.
+	llm := fakeLLMServer(t, "hi")
+	a, _, errBuf := newApp(t)
+	scaffold(t, a, llm)
+	t.Setenv("NEXUS_TOKEN_TEST", "tok-gw")
+	t.Setenv("OPENAI_API_KEY", "YOUR_KEY_HERE")
+	appendConfig(t, a.Dir, `
+gateway:
+  enabled: true
+tokens:
+  - env: NEXUS_TOKEN_TEST
+    tenant: acme
+    scopes: [read, run]
+    agents: ["*"]
+`)
+	if code := a.Main(context.Background(), []string{"serve", "--port", "0"}); code == 0 {
+		t.Fatal("a gateway where no token has a models: allowlist must refuse to start")
+	}
+	if !strings.Contains(errBuf.String(), "models:") {
+		t.Fatalf("stderr should name the missing config: %q", errBuf.String())
 	}
 }

@@ -34,6 +34,22 @@ provider:
 #     tenant: default
 #     scopes: [read, run]
 #     agents: ["*"]
+#     # LLM-gateway policy for this token (hub mode only). An absent models:
+#     # list FAILS CLOSED — the token cannot call the gateway at all.
+#     models: ["gpt-4o-mini"]
+#     cache_ttl: 5m
+#     budget_usd: 10
+#     budget_window: 24h
+
+# Hub mode: serve enrollment, the fleet view and the LLM gateway for other nodes.
+# hub_mode: true
+# enroll_secrets:
+#   - env: NEXUS_ENROLL_SECRET     # NAME of the variable, never the secret
+#     tenant: default
+# gateway:
+#   enabled: true
+#   anthropic_base_url: https://api.anthropic.com/v1
+#   anthropic_api_key_env: ANTHROPIC_API_KEY
 `
 
 const scaffoldAgent = `# An agent is a folder (ADR 0001 decision 2). This one is grounded in its own
