@@ -179,3 +179,27 @@ func TestOptionsProviderMapping(t *testing.T) {
 		})
 	}
 }
+
+// TestObjectSchemaMarshalsEmptyContainers pins the wire shape: a no-argument
+// tool must send "properties":{} and "required":[], never null — OpenAI answers
+// a null "required" with 400 invalid_function_parameters.
+func TestObjectSchemaMarshalsEmptyContainers(t *testing.T) {
+	raw, err := json.Marshal(ObjectSchema(nil, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(raw)
+	for _, want := range []string{`"properties":{}`, `"required":[]`, `"type":"object"`} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("schema %s missing %s", got, want)
+		}
+	}
+
+	raw, err = json.Marshal(ObjectSchema(map[string]any{"q": map[string]any{"type": "string"}}, []string{"q"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(raw); !strings.Contains(got, `"required":["q"]`) {
+		t.Fatalf("declared required lost: %s", got)
+	}
+}

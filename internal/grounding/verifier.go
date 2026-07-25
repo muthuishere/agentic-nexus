@@ -3,6 +3,7 @@ package grounding
 import (
 	"regexp"
 	"strings"
+	"unicode"
 
 	"github.com/muthuishere/citenexus/golang/gate"
 	"github.com/muthuishere/citenexus/golang/result"
@@ -44,10 +45,22 @@ func (v Verdict) Unsupported() []string {
 // why annotate, not refuse, is the default).
 var sentenceRE = regexp.MustCompile(`[^.!?]+[.!?]*`)
 
+// hasContent reports whether s carries at least one letter or digit. A model
+// closing a quote after the period ("… Reset Password.\"") leaves a fragment of
+// pure punctuation, which is not a claim and must never be reported as one.
+func hasContent(s string) bool {
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return true
+		}
+	}
+	return false
+}
+
 func splitClaims(answer string) []string {
 	var out []string
 	for _, m := range sentenceRE.FindAllString(answer, -1) {
-		if s := strings.TrimSpace(m); s != "" {
+		if s := strings.TrimSpace(m); hasContent(s) {
 			out = append(out, s)
 		}
 	}

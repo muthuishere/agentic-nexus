@@ -234,3 +234,55 @@ func TestGateAnnotateDoesNotRefuse(t *testing.T) {
 		t.Fatal("annotate mode must never hard-refuse")
 	}
 }
+
+// TestSplitClaimsDropsPunctuationOnlyFragments pins a defect found by a real
+// end-to-end run: the model closed a quote after the period, and the trailing
+// `"` was reported as its own unsupported "claim".
+func TestSplitClaimsDropsPunctuationOnlyFragments(t *testing.T) {
+	tests := []struct {
+		name, answer string
+		want         []string
+	}{
+		{
+			name:   "closing quote after period",
+			answer: `Open Settings and click "Reset Password."`,
+			want:   []string{`Open Settings and click "Reset Password.`},
+		},
+		{
+			name:   "trailing ellipsis and spaces",
+			answer: "First claim. ... ",
+			want:   []string{"First claim."},
+		},
+		{
+			name:   "two real sentences survive",
+			answer: "One thing happened. Another thing happened!",
+			want:   []string{"One thing happened.", "Another thing happened!"},
+		},
+		{
+			name:   "punctuation only",
+			answer: `?!."`,
+			want:   nil,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := splitClaims(tc.answer)
+			if len(got) != len(tc.want) {
+				t.Fatalf("claims = %q, want %q", got, tc.want)
+			}
+			for i := range got {
+				if got[i] != tc.want[i] {
+					t.Fatalf("claim %d = %q, want %q", i, got[i], tc.want[i])
+				}
+			}
+		})
+	}
+}
+
+// TestGateNeverFlagsAnEmptyClaim is the same defect at the Gate boundary.
+func TestGateNeverFlagsAnEmptyClaim(t *testing.T) {
+	out := Gate(manifest.VerifyAnnotate, `Open Settings and click "Unicorn Button."`, []string{"Open Settings and click Reset Password."})
+	if strings.Contains(out.Reason, `| "`) || strings.HasSuffix(strings.TrimSpace(out.Reason), "|") {
+		t.Fatalf("punctuation-only claim leaked into the annotation: %q", out.Reason)
+	}
+}

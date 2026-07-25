@@ -164,6 +164,15 @@ func TextResult(text string) ToolResult {
 
 // ObjectSchema builds a JSON schema for a tool's input object.
 func ObjectSchema(props map[string]any, required []string) tn.JSONSchema {
+	// Both members must marshal as empty JSON containers, never null: OpenAI
+	// rejects a function schema whose "required" is null with a 400
+	// (invalid_function_parameters) — found by a real end-to-end call.
+	if props == nil {
+		props = map[string]any{}
+	}
+	if required == nil {
+		required = []string{}
+	}
 	return tn.JSONSchema{
 		"type":       "object",
 		"properties": props,
