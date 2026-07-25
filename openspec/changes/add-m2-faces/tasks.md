@@ -51,9 +51,9 @@ working with no npm installed** — that is a test, not an aspiration.
 
 ## 5. Notifications (internal/notify)
 
-- [ ] 5.1 Adapter interface + subscription config (event kinds: run failed,
+- [x] 5.1 Adapter interface + subscription config (event kinds: run failed,
       budget breached, workflow awaiting approval).
-- [ ] 5.2 Messenger adapter (host-side hub) with timeouts; delivery failure never
+- [x] 5.2 Messenger adapter (host-side hub) with timeouts; delivery failure never
       affects a run.
 - [ ] 5.3 Wiring in serve; dashboard subscription list.
 
