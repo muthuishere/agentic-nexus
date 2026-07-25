@@ -21,6 +21,8 @@ package server
 import (
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/muthuishere/agentic-nexus/internal/authz"
@@ -118,6 +120,38 @@ func (s *Server) editAgent(w http.ResponseWriter, r *http.Request) {
 
 // respondAgentWrite maps a selfext outcome onto HTTP. The mapping is a switch on
 // the refusal's Reason — never a string match on its message.
+// rawManifest serves an agent's agent.yaml verbatim.
+//
+// This exists because PUT replaces the WHOLE file: an editor that rebuilds a
+// manifest from the parsed summary silently deletes every key the summary does
+// not carry — tools:, manage:, api:, schedule details, and every comment. A
+// round-trip has to start from the real bytes, so the bytes have to be readable.
+func (s *Server) rawManifest(w http.ResponseWriter, r *http.Request) {
+	if s.Registry == nil {
+		http.Error(w, "agents are not available", http.StatusServiceUnavailable)
+		return
+	}
+	e, ok := s.Registry.Get(r.PathValue("name"))
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	path := filepath.Join(e.Dir, "agent.yaml")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		// The folder was discovered, so this is a real read failure, not a 404.
+		http.Error(w, "cannot read the agent manifest", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"name":     e.Manifest.Name,
+		"path":     filepath.Base(e.Dir) + "/agent.yaml",
+		"manifest": string(raw),
+		"editable": e.Manifest.Editable(),
+		"managed":  string(e.Manifest.Managed),
+	})
+}
+
 func (s *Server) respondAgentWrite(w http.ResponseWriter, r *http.Request, name string, mut selfext.Mutation, err error, okStatus int) {
 	switch reason := selfext.ReasonOf(err); {
 	case err == nil, mut.Path != "":

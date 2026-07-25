@@ -217,6 +217,9 @@ func (s *Server) Handler() http.Handler {
 	// folder that declares `managed: code`. See agentwrite.go.
 	mux.Handle("POST /api/agents", s.auth(authz.ScopeWrite, false, http.HandlerFunc(s.createAgent)))
 	mux.Handle("PUT /api/agents/{name}", s.auth(authz.ScopeWrite, true, http.HandlerFunc(s.editAgent)))
+	// The raw manifest is a READ: an editor must start a round-trip from the real
+	// bytes, or a save silently drops every key the parsed summary omits.
+	mux.Handle("GET /api/agents/{name}/manifest", s.auth(authz.ScopeRead, true, http.HandlerFunc(s.rawManifest)))
 	mux.Handle("POST /api/agents/{name}/runs", s.auth(authz.ScopeRun, true, http.HandlerFunc(s.startRun)))
 	mux.Handle("GET /api/runs", s.auth(authz.ScopeRead, false, http.HandlerFunc(s.listRuns)))
 	mux.Handle("GET /api/runs/{id}", s.auth(authz.ScopeRead, false, http.HandlerFunc(s.getRun)))

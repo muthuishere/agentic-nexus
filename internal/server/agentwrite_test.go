@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"encoding/json"
 	"github.com/muthuishere/agentic-nexus/internal/authz"
 	"github.com/muthuishere/agentic-nexus/internal/discovery"
 	"github.com/muthuishere/agentic-nexus/internal/selfext"
@@ -234,5 +235,87 @@ func TestCapabilitiesReportsAgentWrite(t *testing.T) {
 	s, _ := writableServer(t)
 	if c := capsOf(t, s); !c.Features.AgentWrite {
 		t.Fatal("agent_write not reported with a managed tree")
+	}
+}
+
+// TestRawManifestRoundTripsEveryKey closes the gap the dashboard work found: PUT
+// replaces the WHOLE manifest, so an editor that rebuilds one from the parsed
+// summary silently deletes every key the summary does not carry. A round-trip has
+// to start from the real bytes.
+func TestRawManifestRoundTripsEveryKey(t *testing.T) {
+	s, root := writableServer(t)
+
+	// A manifest with the keys the parsed summary does NOT expose, plus a comment.
+	full := `# owned by the platform team
+does: helps people
+manage: [wiki]
+tools:
+  cron: true
+api:
+  - path: /ask
+    agent: helper
+`
+	if err := os.WriteFile(filepath.Join(root, "agents", "helper", "agent.yaml"), []byte(full), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := s.Registry.Scan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	w := do(t, s, "GET", "/api/agents/helper/manifest", "", "t-admin")
+	if w.Code != http.StatusOK {
+		t.Fatalf("raw manifest: %d %s", w.Code, w.Body.String())
+	}
+	got := decode(t, w)
+	raw, _ := got["manifest"].(string)
+	if raw != full {
+		t.Fatalf("manifest must come back byte-for-byte:\n got %q\nwant %q", raw, full)
+	}
+	// Including the parts a parsed summary would have dropped.
+	for _, key := range []string{"# owned by the platform team", "manage:", "tools:", "api:"} {
+		if !strings.Contains(raw, key) {
+			t.Fatalf("raw manifest lost %q", key)
+		}
+	}
+	if got["editable"] != true {
+		t.Fatalf("editable = %v", got["editable"])
+	}
+
+	// Editing with the raw bytes preserves everything; that is the whole point.
+	edited := strings.Replace(full, "does: helps people", "does: helps people quickly", 1)
+	body, err := json.Marshal(map[string]any{"manifest": edited})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := do(t, s, "PUT", "/api/agents/helper", string(body), "t-admin"); w.Code != http.StatusOK {
+		t.Fatalf("edit: %d %s", w.Code, w.Body.String())
+	}
+	after, err := os.ReadFile(filepath.Join(root, "agents", "helper", "agent.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"# owned by the platform team", "manage:", "tools:", "api:", "quickly"} {
+		if !strings.Contains(string(after), key) {
+			t.Fatalf("a raw-bytes round trip dropped %q:\n%s", key, after)
+		}
+	}
+}
+
+func TestRawManifestIsReadScopedAndScoped404(t *testing.T) {
+	s, _ := writableServer(t)
+	tests := []struct {
+		name, path, token string
+		want              int
+	}{
+		{"no token", "/api/agents/helper/manifest", "", http.StatusUnauthorized},
+		{"read is enough", "/api/agents/helper/manifest", "t-admin", http.StatusOK},
+		{"unknown agent", "/api/agents/nope/manifest", "t-admin", http.StatusNotFound},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if w := do(t, s, "GET", tc.path, "", tc.token); w.Code != tc.want {
+				t.Fatalf("want %d, got %d", tc.want, w.Code)
+			}
+		})
 	}
 }
