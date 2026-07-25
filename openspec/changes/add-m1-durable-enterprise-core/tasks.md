@@ -23,23 +23,23 @@ wire them into the server and CLI and land last.
 
 ## 2. Workflow engine (internal/workflow)
 
-- [ ] 2.1 Graph model + validation: steps, edges, unknown-step and cycle
+- [x] 2.1 Graph model + validation: steps, edges, unknown-step and cycle
       detection, duplicate ids rejected (table-driven).
-- [ ] 2.2 yaml tier: `workflow.yaml` → Graph (inline step, parallel, branch,
+- [x] 2.2 yaml tier: `workflow.yaml` → Graph (inline step, parallel, branch,
       foreach, wait); strict decode; `${...}` refs parsed, not evaluated.
-- [ ] 2.3 Ref resolution: `${steps.X.output.f}`, `${item}`, `${run.input.f}`,
+- [x] 2.3 Ref resolution: `${steps.X.output.f}`, `${item}`, `${run.input.f}`,
       `${env.NAME}`; missing ref is an error, never an empty string.
-- [ ] 2.4 Engine: sequential + parallel + branch + foreach execution with
+- [x] 2.4 Engine: sequential + parallel + branch + foreach execution with
       write-ahead step rows and event log.
-- [ ] 2.5 Crash-resume: cancel mid-run, new engine resumes, completed steps are
+- [x] 2.5 Crash-resume: cancel mid-run, new engine resumes, completed steps are
       NOT re-executed (S8 test ported).
-- [ ] 2.6 Suspend/resume: `wait` persists a suspension; ResumeEvent(runID,
+- [x] 2.6 Suspend/resume: `wait` persists a suspension; ResumeEvent(runID,
       payload) continues the run (the HITL + webhook rail).
-- [ ] 2.7 Step kinds: agent step (executor), tool step, http step, sub-workflow
+- [x] 2.7 Step kinds: agent step (executor), tool step, http step, sub-workflow
       step; failure policy (retry/continue/fail) per step.
-- [ ] 2.8 Per-step `verify:` reusing the M0 grounding gate; verdict persisted per
+- [x] 2.8 Per-step `verify:` reusing the M0 grounding gate; verdict persisted per
       step.
-- [ ] 2.9 goja tier: `workflow.js` builder (step/then/parallel/branch/foreach/
+- [x] 2.9 goja tier: `workflow.js` builder (step/then/parallel/branch/foreach/
       wait) compiled in a sandbox with no I/O bindings; conformance test asserts
       graph equality with the equivalent yaml (S9 ported).
 
