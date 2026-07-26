@@ -2,11 +2,31 @@
 
 **A Go-first, batteries-included agent platform — grounded by a knowledge graph.**
 
-> **Status: early / vision + foundation.** This repository is the design and the
-> scaffold, not a finished product yet. What's *real today* is the portable core it
-> builds on ([toolnexus](https://github.com/muthuishere/toolnexus) — shipped, v0.10.0,
-> published to six language registries). What's *planned* is the platform layer on top.
-> The roadmap below is honest about which is which.
+> **Status: M0–M2 built and running** (2026-07-26). Agents-as-folders with
+> deterministic grounded verdicts, file-defined durable workflows with crash-resume
+> and human-approval gates, an enterprise hub with enrollment and an LLM gateway
+> (central keys, budgets, allowlists, audit), an embedded dashboard, a TypeScript
+> client, and CLI verbs for every surface. Verified by running the binary against a
+> real provider, not by inspection.
+>
+> **Honestly not done:** distributed tracing does not emit yet (it needs a seam in
+> the underlying runtime — metrics and the cost ledger do work), the TypeScript
+> client is not published to npm, core REST errors are plain text, and run history
+> has no time filter. See [docs/foundations](docs/foundations/README.md#what-is-honestly-not-here-yet).
+>
+> It builds on [toolnexus](https://github.com/muthuishere/toolnexus) (shipped,
+> v0.10.0, six language registries).
+
+**New here? Start with [docs/foundations](docs/foundations/README.md)** — one short
+document per audience explaining why this exists: for
+[non-developers](docs/foundations/01-if-you-are-not-a-developer.md),
+[builders](docs/foundations/02-if-you-build-agents.md),
+[platform teams](docs/foundations/03-if-you-run-a-platform-team.md),
+[security](docs/foundations/04-if-you-own-security.md),
+[budget owners](docs/foundations/05-if-you-pay-the-bill.md),
+[operators](docs/foundations/06-if-you-keep-it-running.md),
+[contributors](docs/foundations/07-if-you-work-on-the-code.md), and
+[sceptics](docs/foundations/08-if-you-are-sceptical.md).
 
 ---
 
