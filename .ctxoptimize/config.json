@@ -1,0 +1,45 @@
+{
+  "name": "agentic-nexus",
+  "modules": [
+    {
+      "path": "clients/typescript"
+    },
+    {
+      "path": "spikes/s1-llm-gateway"
+    },
+    {
+      "path": "spikes/s10-sse-resume"
+    },
+    {
+      "path": "spikes/s11-authz"
+    },
+    {
+      "path": "spikes/s2-folder-agent"
+    },
+    {
+      "path": "spikes/s3-enroll"
+    },
+    {
+      "path": "spikes/s4-gate-hook"
+    },
+    {
+      "path": "spikes/s5-otel-hooks"
+    },
+    {
+      "path": "spikes/s6-metrics"
+    },
+    {
+      "path": "spikes/s7-llm-judge"
+    },
+    {
+      "path": "spikes/s8-workflow-kernel"
+    },
+    {
+      "path": "spikes/s9-goja-workflow"
+    },
+    {
+      "path": "web"
+    }
+  ],
+  "wiki": false
+}
